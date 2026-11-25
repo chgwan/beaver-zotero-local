@@ -1,4 +1,5 @@
 vi.mock('../../src/services/instanceLocalEndpoints', () => ({ InstanceLocalEndpoints: class { start() {} dispose() {} } }));
+vi.mock('../../src/services/ctBypassHosts', () => ({ startCtBypassSync: vi.fn(() => vi.fn()) }));
 import { BeaverInstance } from '../../src/runtime/instance';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 

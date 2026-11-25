@@ -130,6 +130,20 @@ export class LlmRequestError extends Error {
     }
 }
 
+/**
+ * The error for a request that never got a response. The browser reports
+ * refused connections, timeouts and rejected certificates alike as a bare
+ * "NetworkError", so the message names the likely causes.
+ */
+export function unreachableEndpointError(url: string, error: unknown): LlmRequestError {
+    const detail = (error instanceof Error ? error.message : String(error)).replace(/\.\s*$/, '');
+    const https = /^https:/i.test(url);
+    const hint = https
+        ? ' Check that the server is running and reachable from this computer (a firewall may block it), and that its TLS certificate is valid.'
+        : ' Check that the server is running and reachable from this computer.';
+    return new LlmRequestError('network', `Could not reach ${url}: ${detail}.${hint}`);
+}
+
 /** Map an HTTP status to the error kind the user sees. */
 export function classifyHttpStatus(status: number): LlmErrorKind {
     if (status === 401 || status === 403) return 'auth';

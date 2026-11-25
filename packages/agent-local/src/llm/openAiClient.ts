@@ -35,6 +35,7 @@ import {
     type LlmTurnRequest,
     type LlmTurnResult,
     type LlmUsage,
+    unreachableEndpointError,
 } from './types';
 
 const wireMessage = (message: LlmMessage): Record<string, unknown> => {
@@ -171,12 +172,7 @@ export function createOpenAiClient(): LlmClient {
                 if (signal.aborted || isAbortError(error)) {
                     throw new LlmRequestError('cancelled', 'The request was cancelled.');
                 }
-                throw new LlmRequestError(
-                    'network',
-                    `Could not reach ${url}: ${
-                        error instanceof Error ? error.message : String(error)
-                    }`
-                );
+                throw unreachableEndpointError(url, error);
             }
 
             if (!response.ok) {

@@ -73,6 +73,7 @@ import {
     type LlmTurnRequest,
     type LlmTurnResult,
     type LlmUsage,
+    unreachableEndpointError,
 } from './types';
 
 /** The hosted web search tool type in the Responses API. */
@@ -247,10 +248,7 @@ export function createOpenAiResponsesClient(): LlmClient {
                 });
             } catch (error) {
                 if (signal.aborted || isAbortError(error)) throw cancelled();
-                throw new LlmRequestError(
-                    'network',
-                    `Could not reach ${url}: ${error instanceof Error ? error.message : String(error)}`
-                );
+                throw unreachableEndpointError(url, error);
             }
 
             if (!response.ok) {

@@ -224,3 +224,6 @@ pref("semanticScholarApiKey", "");
 // request. Both are read at the start of every local run.
 pref("localWebSearch", false);
 pref("localWebSearchMaxUses", 3);
+// Hosts Beaver added to security.pki.certificate_transparency.disable_for_hosts
+// for IP-address custom endpoints, so it can remove only its own entries.
+pref("ctBypassHosts", "");

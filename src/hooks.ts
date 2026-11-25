@@ -26,6 +26,7 @@ import { BeaverDB } from "./services/database";
 import { DocumentCache } from "./services/documentCache";
 import { createInstanceAccount } from './services/instanceAccount';
 import { InstancePreferences } from './services/instancePreferences';
+import { startCtBypassSync } from './services/ctBypassHosts';
 import { registerBeaverProtocolHandler, unregisterBeaverProtocolHandler } from "./services/protocolHandler";
 import { DevelopmentVoiceHarness } from "./services/voice/developmentHarness";
 import { NativeVoice } from "./services/voice/nativeVoice";
@@ -90,6 +91,8 @@ async function disposeAccountServices(): Promise<void> {
     try { if (addon.background) await withShutdownTimeout(addon.background.dispose(), "disposeBackground"); }
     catch (error) { ztoolkit.log(`disposeBackground: ${error}`); }
     addon.background = undefined;
+    try { addon.stopCtBypassSync?.(); } catch (error) { ztoolkit.log(`stopCtBypassSync: ${error}`); }
+    addon.stopCtBypassSync = undefined;
     try { addon.preferences?.dispose(); } catch (error) { ztoolkit.log(`disposePreferences: ${error}`); }
     try { if (addon.account) await withShutdownTimeout(addon.account.dispose(), 'disposeAccount'); }
     catch (error) { ztoolkit.log(`disposeAccount: ${error}`); }
@@ -308,6 +311,10 @@ async function onStartup() {
     const localModeState = resolveLocalMode(getPref('localMode'), hasBackendConfiguration());
     addon.localMode = localModeState.localMode;
     addon.localModeForced = localModeState.forced;
+    // Local mode calls custom endpoints straight from Zotero; exempt the ones
+    // addressed by IP from Certificate Transparency (see ctBypassHosts.ts).
+    addon.stopCtBypassSync?.();
+    addon.stopCtBypassSync = startCtBypassSync(addon.preferences, addon.localMode);
     addon.account ??= createInstanceAccount();
     addon.threads.start(addon.account);
     // The UI below must still load if the account cannot start, so the user

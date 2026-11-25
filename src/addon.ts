@@ -29,6 +29,8 @@ class Addon {
     public background?: import("./services/instanceBackground").InstanceBackground;
     public backgroundTasks = createBackgroundTaskSource();
     public preferences?: import("./services/instancePreferences").InstancePreferences;
+    /** Stops the CT exemption sync and withdraws Beaver's entries. */
+    public stopCtBypassSync?: () => void;
     public account?: import("./services/instanceAccount").InstanceAccount;
     public notePreviews = new NotePreviews();
     public syncPause = createSyncPauseService();

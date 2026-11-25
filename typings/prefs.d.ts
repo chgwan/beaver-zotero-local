@@ -105,6 +105,7 @@ declare namespace _ZoteroTypes {
       "semanticScholarApiKey": string;
       "localWebSearch": boolean;
       "localWebSearchMaxUses": number;
+      "ctBypassHosts": string;
     };
   }
 }

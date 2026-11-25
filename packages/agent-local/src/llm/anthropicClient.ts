@@ -32,6 +32,7 @@ import {
     type LlmTurnRequest,
     type LlmTurnResult,
     type LlmUsage,
+    unreachableEndpointError,
 } from './types';
 
 /** Messages API version this client is written against. */
@@ -318,12 +319,7 @@ export function createAnthropicClient(): LlmClient {
                     if (signal.aborted || isAbortError(error)) {
                         throw new LlmRequestError('cancelled', 'The request was cancelled.');
                     }
-                    throw new LlmRequestError(
-                        'network',
-                        `Could not reach ${url}: ${
-                            error instanceof Error ? error.message : String(error)
-                        }`
-                    );
+                    throw unreachableEndpointError(url, error);
                 }
             };
 
