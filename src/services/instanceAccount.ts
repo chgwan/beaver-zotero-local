@@ -13,6 +13,10 @@ import {
     setSupabaseFetchAdapter,
 } from "@beaver/agent-core/transport/supabaseClient";
 import { setCredentialAdapter } from "@beaver/agent-core/transport/credentials";
+import {
+    BackendAccessBlockedError,
+    setBackendAccessPolicy,
+} from "@beaver/agent-core/transport/backendAccessPolicy";
 import { setTransportConfig, getTransportConfig } from "@beaver/agent-core/transport/config";
 import { isCredentialsBlockedError } from "@beaver/agent-core/types/apiErrors";
 import {
@@ -24,6 +28,8 @@ import { registerZoteroSupabaseStorage } from "./zoteroSupabaseStorage";
 import { registerZoteroClientIdentity } from "./zoteroClientIdentity";
 import { prepareServiceRealm } from "../runtime/realm";
 import { getPref, setPref } from "../utils/prefs";
+import { readLocalExcludedLibrariesPref } from "./libraryScope";
+import { config } from "../../package.json";
 import { libraryRefForLibraryID } from "../utils/libraryIdentity";
 import { clearUserScopedPrefs } from "../utils/clearUserScopedPrefs";
 
@@ -71,6 +77,66 @@ const freeze = <T>(value: T): T => {
     return value;
 };
 
+/** Library scope key shared by profile and local exclusion entries. */
+const excludedLibraryKey = (entry: ExcludedLibrary): string =>
+    entry.type === "group" ? `group:${entry.group_id}` : "user";
+
+/** Full name of the local exclusion-list preference, as the pref observer reports it. */
+const LOCAL_EXCLUSIONS_PREF = `${config.prefsPrefix}.localExcludedLibraries`;
+
+/**
+ * Read the local-mode exclusion list from the `localExcludedLibraries` pref.
+ *
+ * Returns `null` when the value cannot be trusted (see
+ * `parseLocalExcludedLibraries`). The exclusion list is an access-control
+ * boundary, so the caller then treats every library as excluded rather than
+ * guessing which ones the user meant. The problem is reported through
+ * `Zotero.logError`; it never throws.
+ */
+function readLocalExcludedLibraries(): ExcludedLibrary[] | null {
+    const entries = readLocalExcludedLibrariesPref();
+    if (!entries) {
+        Zotero.logError(
+            new Error(
+                "Beaver: the localExcludedLibraries preference is invalid; no libraries are searchable in local mode until it is fixed.",
+            ),
+        );
+    }
+    return entries;
+}
+
+/** The local user and group libraries, in the shape the account publishes. */
+function readLocalLibraries(): ZoteroLibrary[] {
+    return Zotero.Libraries.getAll()
+        .filter(
+            (lib) => lib.libraryType === "user" || lib.libraryType === "group",
+        )
+        .map(
+            (lib) =>
+                ({
+                    library_id: lib.libraryID,
+                    group_id: lib.isGroup ? lib.id : null,
+                    library_ref:
+                        libraryRefForLibraryID(lib.libraryID) ?? undefined,
+                    name: lib.name,
+                    is_group: lib.isGroup,
+                    type: lib.libraryType,
+                    type_id: lib.libraryTypeID,
+                    read_only: !lib.editable || !lib.filesEditable,
+                }) as ZoteroLibrary,
+        );
+}
+
+export interface InstanceAccountOptions {
+    /**
+     * Local mode: no Beaver account at all. The account never creates or reads
+     * the Supabase client, publishes the local libraries as its scope (minus
+     * the `localExcludedLibraries` pref), and grants no cloud entitlements.
+     * Fixed for the lifetime of the instance.
+     */
+    localMode?: boolean;
+}
+
 /** One account, refresh pipeline and access authority for the plugin lifetime. */
 export class InstanceAccount {
     private snapshot: AccountSnapshot = {
@@ -109,7 +175,8 @@ export class InstanceAccount {
     private observingNetwork = false;
     private readonly networkObserver = {
         observe: (_subject: unknown, _topic: string, state: string) => {
-            if (this.disposed || !this.snapshot.session) return;
+            if (this.localMode || this.disposed || !this.snapshot.session)
+                return;
             if (state === "offline") {
                 if (this.timer) clearTimeout(this.timer);
                 this.timer = undefined;
@@ -129,11 +196,24 @@ export class InstanceAccount {
     readonly realtime: InstanceRealtime;
     readonly auth: SupabaseClient["auth"];
     readonly client: SupabaseClient;
+    private readonly localMode: boolean;
+    /** Local-mode exclusions, re-read whenever the pref changes; `null` means invalid, so nothing is searchable. */
+    private localExclusions: ExcludedLibrary[] | null = null;
+    private observingExclusions = false;
+    private readonly exclusionsObserver = {
+        observe: () => {
+            if (!this.localMode || this.disposed) return;
+            this.localExclusions = readLocalExcludedLibraries();
+            this.publish();
+        },
+    };
 
     constructor(
         private sdk: SupabaseClient = supabase,
         private stopNetwork: () => void = () => {},
+        options: InstanceAccountOptions = {},
     ) {
+        this.localMode = options.localMode === true;
         this.auth = new Proxy({} as SupabaseClient["auth"], {
             get: (_target, key) => {
                 if (
@@ -141,6 +221,14 @@ export class InstanceAccount {
                         String(key),
                     )
                 ) {
+                    if (this.localMode) {
+                        return async () => ({
+                            data: {},
+                            error: new BackendAccessBlockedError(
+                                `auth.${String(key)}`,
+                            ),
+                        });
+                    }
                     return (...args: unknown[]) =>
                         this.authCommand(String(key), args);
                 }
@@ -148,6 +236,7 @@ export class InstanceAccount {
                     return async (...args: unknown[]) => {
                         const generation = this.snapshot.generation;
                         if (
+                            this.localMode ||
                             this.pendingAuth ||
                             this.disposed ||
                             (this.snapshot.initialized &&
@@ -207,6 +296,10 @@ export class InstanceAccount {
     }
 
     start(): void {
+        if (this.localMode) {
+            this.startLocal();
+            return;
+        }
         if (this.authSubscription || this.disposed) return;
         if (typeof Services !== "undefined" && Services.obs?.addObserver) {
             Services.obs.addObserver(
@@ -229,6 +322,28 @@ export class InstanceAccount {
                     this.acceptSession(session);
             },
         ).data.subscription;
+    }
+    /**
+     * Publish the local libraries as a ready scope with no session. Nothing
+     * subscribes to auth, the network or realtime, so no Supabase client is
+     * created and nothing reaches Beaver's servers.
+     */
+    private startLocal(): void {
+        if (this.disposed || this.snapshot.initialized) return;
+        this.localExclusions = readLocalExcludedLibraries();
+        // An edit in Preferences applies at once: renderers see the narrower
+        // scope on the next snapshot and stop a run that relied on it.
+        if (typeof Services !== "undefined" && Services.prefs?.addObserver) {
+            Services.prefs.addObserver(LOCAL_EXCLUSIONS_PREF, this.exclusionsObserver);
+            this.observingExclusions = true;
+        }
+        this.snapshot.initialized = true;
+        this.snapshot.session = null;
+        this.snapshot.data = null;
+        this.snapshot.libraries = copy(readLocalLibraries());
+        this.snapshot.scopeReady = true;
+        this.snapshot.status = { kind: "ok" };
+        this.publish();
     }
     getSnapshot(): AccountSnapshot {
         return copy(this.snapshot);
@@ -275,10 +390,20 @@ export class InstanceAccount {
         const profile = this.snapshot.data?.profile;
         const previousSearchAccess = beaver.hasSearchIndexAccess;
         const excluded = new Set(
-            (profile?.excluded_libraries ?? []).map((entry) =>
-                entry.type === "group" ? `group:${entry.group_id}` : "user",
-            ),
+            (this.localMode
+                ? (this.localExclusions ?? [])
+                : (profile?.excluded_libraries ?? [])
+            ).map(excludedLibraryKey),
         );
+        // An invalid local exclusion list fails closed: the scope stays
+        // initialized, so handlers answer "not searchable" instead of waiting,
+        // but no library is searchable.
+        const localScopeUntrusted = this.localMode && !this.localExclusions;
+        // Local mode has a scope without a session; otherwise scope requires
+        // the signed-in account whose profile supplied it.
+        const scopeReady =
+            this.snapshot.scopeReady &&
+            (this.localMode || !!this.snapshot.session);
         const previous = JSON.stringify([
             beaver.libraryScopeInitialized,
             beaver.searchableLibraryIds,
@@ -286,19 +411,16 @@ export class InstanceAccount {
             beaver.hasSearchIndexAccess,
         ]);
         const previouslySearchable = beaver.searchableLibraryIds ?? [];
-        beaver.searchableLibraryIds =
-            this.snapshot.scopeReady && this.snapshot.session
-                ? this.snapshot.libraries
-                      .filter(
-                          (lib) =>
-                              !excluded.has(
-                                  lib.is_group
-                                      ? `group:${lib.group_id}`
-                                      : "user",
-                              ),
-                      )
-                      .map((lib) => lib.library_id)
-                : [];
+        beaver.searchableLibraryIds = scopeReady && !localScopeUntrusted
+            ? this.snapshot.libraries
+                  .filter(
+                      (lib) =>
+                          !excluded.has(
+                              lib.is_group ? `group:${lib.group_id}` : "user",
+                          ),
+                  )
+                  .map((lib) => lib.library_id)
+            : [];
         const consent = readCloudConsent(this.snapshot.session?.user.id);
         this.snapshot.cloudConsent = consent;
         const accepted = consent === "accepted";
@@ -310,8 +432,7 @@ export class InstanceAccount {
             accepted && !!this.snapshot.session && !!profile?.has_ocr_access;
         beaver.hasSearchIndexAccess =
             accepted && !!this.snapshot.session && !!profile?.has_search_index_access;
-        beaver.libraryScopeInitialized =
-            this.snapshot.scopeReady && !!this.snapshot.session;
+        beaver.libraryScopeInitialized = scopeReady;
         const nowSearchable = new Set(beaver.searchableLibraryIds);
         if (previouslySearchable.some((libraryId) => !nowSearchable.has(libraryId))) {
             beaver.libraryRevocations = (beaver.libraryRevocations ?? 0) + 1;
@@ -471,7 +592,8 @@ export class InstanceAccount {
     }
 
     refresh(force = false): Promise<void> {
-        if (this.disposed || !this.snapshot.session) return Promise.resolve();
+        if (this.localMode || this.disposed || !this.snapshot.session)
+            return Promise.resolve();
         if (this.isOffline()) {
             this.networkObserver.observe(
                 null,
@@ -520,27 +642,7 @@ export class InstanceAccount {
                     this.refreshAgain = this.settingsPending === null;
                     return;
                 }
-                const libraries = Zotero.Libraries.getAll()
-                    .filter(
-                        (lib) =>
-                            lib.libraryType === "user" ||
-                            lib.libraryType === "group",
-                    )
-                    .map(
-                        (lib) =>
-                            ({
-                                library_id: lib.libraryID,
-                                group_id: lib.isGroup ? lib.id : null,
-                                library_ref:
-                                    libraryRefForLibraryID(lib.libraryID) ??
-                                    undefined,
-                                name: lib.name,
-                                is_group: lib.isGroup,
-                                type: lib.libraryType,
-                                type_id: lib.libraryTypeID,
-                                read_only: !lib.editable || !lib.filesEditable,
-                            }) as ZoteroLibrary,
-                    );
+                const libraries = readLocalLibraries();
                 const email = this.snapshot.session?.user.email;
                 const oldEmail = getPref("userEmail");
                 if (email && oldEmail && email !== oldEmail)
@@ -611,6 +713,7 @@ export class InstanceAccount {
         return promise;
     }
     async claimPreSyncThreads(): Promise<void> {
+        if (this.localMode) return;
         const generation = this.snapshot.generation;
         const userId = this.snapshot.session?.user.id;
         if (!userId) return;
@@ -735,9 +838,15 @@ export class InstanceAccount {
             );
             this.observingNetwork = false;
         }
+        if (this.observingExclusions) {
+            Services.prefs.removeObserver(LOCAL_EXCLUSIONS_PREF, this.exclusionsObserver);
+            this.observingExclusions = false;
+        }
         this.authSubscription?.unsubscribe();
         this.listeners.clear();
         this.stopNetwork();
+        // Local mode never created a client; touching the SDK here would.
+        if (this.localMode) return;
         await disposeSupabaseClient();
         await this.sdk.removeAllChannels();
     }
@@ -745,6 +854,13 @@ export class InstanceAccount {
 
 export function createInstanceAccount(): InstanceAccount {
     prepareServiceRealm();
+    // Local mode is fixed at plugin startup (`onStartup` sets it before this
+    // runs). This probe covers the plugin realm's copy of the transport layer;
+    // it must be in place before anything can reach the Supabase client. It
+    // answers from the value captured here, so it keeps blocking after the
+    // plugin object is torn down.
+    const localMode = Zotero.Beaver?.localMode === true;
+    setBackendAccessPolicy(() => !localMode);
     setTransportConfig({
         apiBaseUrl: process.env.API_BASE_URL ?? "",
         supabaseUrl: process.env.SUPABASE_URL ?? "",
@@ -757,7 +873,9 @@ export function createInstanceAccount(): InstanceAccount {
     setSupabaseFetchAdapter((input, init) =>
         fetch(input, { ...init, signal: init?.signal ?? lifetime.signal }),
     );
-    const service = new InstanceAccount(supabase, () => lifetime.abort());
+    const service = new InstanceAccount(supabase, () => lifetime.abort(), {
+        localMode,
+    });
     setCredentialAdapter({
         auth: service.auth,
         getGeneration: () => service.getGeneration(),

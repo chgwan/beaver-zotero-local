@@ -45,8 +45,8 @@
  * Root font-size is mirrored from the main Zotero window in beaverWindow.js
  * so `rem` units resolve identically to the sidebar. */
 #beaver-window {
-    min-width: 560px;
-    min-height: 600px;
+    min-width: 200px;
+    min-height: 300px;
 }
 
 /* Preferences window: sizing and constraints. The minimum keeps the sidebar
@@ -2669,12 +2669,14 @@
     background-color: var(--fill-quinary);
 }
 
-[id^="beaver-pane-"] .variant-ghost:disabled {
+[id^="beaver-pane-"] .variant-ghost:disabled,
+[id^="beaver-pane-"] .variant-ghost[aria-disabled="true"] {
     cursor: not-allowed;
     color: var(--fill-tertiary);
 }
 
-[id^="beaver-pane-"] .variant-ghost:disabled:hover {
+[id^="beaver-pane-"] .variant-ghost:disabled:hover,
+[id^="beaver-pane-"] .variant-ghost[aria-disabled="true"]:hover {
     background-color: transparent;
 }
 
@@ -3762,6 +3764,17 @@
     background-color: var(--beaver-surface-ground);
 }
 
+/* An unbroken long string (a pasted URL or DOI) has nowhere to break at the
+ * window's 200px floor: the shared `.markdown` rules ([id^="beaver-pane-"])
+ * do not set this, since the library and reader panes are never squeezed this
+ * narrow. `overflow-wrap` is inherited, so setting it once on the container
+ * covers every descendant (list items, table cells, code, headings, …), not
+ * just paragraphs and links. Scoped to the window only, so pane rendering is
+ * unchanged. */
+#beaver-pane-window .markdown {
+    overflow-wrap: anywhere;
+}
+
 /* ── Header ── */
 
 #beaver-pane-window .beaver-window-header {
@@ -3805,7 +3818,11 @@
 #beaver-pane-window .beaver-window-header-trail {
     display: flex;
     align-items: center;
-    gap: 14px;
+    /* Tighter than the pane header's 14px: at the window's 200px floor the
+     * lead's ellipsized title already gives way first (min-width: 0, flex: 1),
+     * but a build with several trailing buttons (dev tools, index/database
+     * status) still benefits from the few extra pixels this saves. */
+    gap: 8px;
     flex: none;
 }
 

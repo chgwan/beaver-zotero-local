@@ -16,6 +16,7 @@ export async function handleTestPingHttpRequest(_request: any) {
         cache_available: !!cache,
         db_available: !!db,
         platform: getPlatformInfo(),
+        localMode: Zotero.Beaver?.localMode === true,
     };
 }
 

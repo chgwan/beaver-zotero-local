@@ -18,6 +18,8 @@ import { citationsAtom, citationMapAtom, processCitationsAtom, resetCitationMark
 import { maybeShowCitationTipAtom } from "./citationTip";
 import { preloadPageLabelsForCitations } from "../utils/pageLabels";
 import { agentService } from "@beaver/agent-core/transport/agentService";
+import { activeAgentService } from "../runtime/localAgentService";
+import { isLocalMode } from "./localMode";
 import { threadService, ZoteroInstanceRef } from "@beaver/agent-core/transport/threadService";
 import { getPref } from "../../src/utils/prefs";
 import { loadFullItemDataWithAllTypes, currentZoteroInstanceRef } from "../../src/utils/zoteroUtils";
@@ -240,7 +242,7 @@ async function cancelActiveRunIfNeeded(get: (atom: any) => any, set: (atom: any,
     if (hadActiveWork) {
         logger('cancelActiveRunIfNeeded: Canceling active run before switching threads', 1);
         // Cancel the WebSocket connection
-        await agentService.cancel();
+        await activeAgentService().cancel();
         if (!isCurrent()) return;
         set(isWSConnectedAtom, false);
         set(isWSReadyAtom, false);
@@ -720,7 +722,10 @@ export const loadThreadAtom = atom(
                     set(currentThreadNameAtom, fetchedName);
                 }
             }
-            if (canCommit) {
+            // Finished-chat navigation (`canCommit`) is only reachable from
+            // "Open in Beaver window", which is hidden in local mode — there
+            // is no server admission state to reconcile against there.
+            if (canCommit && !isLocalMode()) {
                 const latest = await readAdmission(threadId);
                 if (!isCurrent() || latest.activity.state !== 'idle' || latest.tailRunId !== tailRunId) return false;
             }

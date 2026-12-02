@@ -44,7 +44,8 @@ export default (env, argv) => {
             alias: {
                 '@beaver/agent-core': path.resolve(__dirname, 'packages', 'agent-core', 'src'),
                 '@beaver/agent-ui': path.resolve(__dirname, 'packages', 'agent-ui', 'src'),
-                '@beaver/agent-export': path.resolve(__dirname, 'packages', 'agent-export', 'src')
+                '@beaver/agent-export': path.resolve(__dirname, 'packages', 'agent-export', 'src'),
+                '@beaver/agent-local': path.resolve(__dirname, 'packages', 'agent-local', 'src')
             },
         },
         plugins: [

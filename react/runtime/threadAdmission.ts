@@ -20,6 +20,7 @@ import {
 } from "@beaver/agent-core/citations/atoms";
 import { getCredentialGeneration } from "@beaver/agent-core/transport/credentials";
 import { threadAgentActionsAtom } from "../agents/agentActions";
+import { isLocalMode } from "../atoms/localMode";
 import { threadNavigationSeqAtom } from "../atoms/threads";
 import { accountGenerationAtom } from "../atoms/profile";
 import { store } from "../store";
@@ -268,8 +269,11 @@ export function attachThreadAdmission(runtime: WindowRuntime): void {
         if (timer !== undefined) runtime.hostWindow.clearTimeout(timer);
         timer = undefined;
     };
+    // Local mode has no server thread to wait for.
     const blocked = () =>
-        store.get(serverThreadBlockedAtom) && runtime.status !== "closing";
+        !isLocalMode() &&
+        store.get(serverThreadBlockedAtom) &&
+        runtime.status !== "closing";
     /** Whether a poll started now still speaks for the open chat when it ends. */
     const capture = () => {
         const token = sequence;

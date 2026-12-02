@@ -24,6 +24,11 @@ vi.mock('@beaver/agent-core/transport/agentService', () => ({
     },
     agentService: { cancel: (...args: unknown[]) => cancelMock(...args), cancelHandoff: () => null, canLeaveRun: () => false, leaveRun: (...args: unknown[]) => leaveRunMock(...(args as [])), isReattaching: () => false },
 }));
+// Stops the run through the cloud service, as outside local mode; the real
+// module pulls in the whole agent data provider.
+vi.mock('../../../react/runtime/localAgentService', () => ({
+    activeAgentService: () => ({ cancel: (...args: unknown[]) => cancelMock(...args) }),
+}));
 
 vi.mock('@beaver/agent-core/transport/threadService', () => ({
     threadService: { getThread: (...args: unknown[]) => getThreadMock(...args) },

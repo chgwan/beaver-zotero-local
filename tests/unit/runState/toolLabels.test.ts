@@ -76,6 +76,13 @@ describe('getToolCallLabel', () => {
         expect(getToolCallLabel(part, 'completed', { noChange: true, notFound: true }))
             .toBe('Manage tags: nothing found to change');
     });
+
+    it('labels scholarly_search as a literature search with its query, not a web search', () => {
+        const part = toolCall({ tool_name: 'scholarly_search', args: { query: 'graphene superconductivity' } });
+        expect(getToolCallLabel(part, 'completed')).toBe('Literature search: graphene superconductivity');
+        expect(getToolCallLabel(toolCall({ tool_name: 'scholarly_search', args: {} }), 'in_progress'))
+            .toBe('Literature search');
+    });
 });
 
 describe('getToolCallLabel for create_items', () => {

@@ -30,6 +30,8 @@ import { atom, Getter, Setter } from 'jotai';
 import { v4 as uuidv4 } from 'uuid';
 import { agentService } from '@beaver/agent-core/transport/agentService';
 import { CONNECT_MAX_ATTEMPTS, connectWithRetry, reattachWithRetry } from '@beaver/agent-core/transport/connectWithRetry';
+import { activeAgentService } from '../runtime/localAgentService';
+import { isLocalMode } from './localMode';
 import { notifyBatchApproval, notifyCreditConfirmation, notifyRunComplete, notifyUserQuestion } from '../../src/services/systemNotifications';
 import { reportConnectionFailure } from '@beaver/agent-core/transport/clients/diagnosticsService';
 import {
@@ -123,7 +125,7 @@ import {
     createStreamActivityTracker,
     streamQuietAtom,
 } from '@beaver/agent-core/run-state/streamActivity';
-import { userIdAtom } from './auth';
+import { runUserIdAtom, userIdAtom } from './auth';
 import { citationsAtom, processCitationsAtom, resetCitationMarkersAtom, mergePageLabelsByAttachmentIdAtom } from '@beaver/agent-core/citations/atoms';
 import { maybeShowCitationTipAtom } from './citationTip';
 import type { Citation } from '@beaver/agent-core/types/citations';
@@ -694,7 +696,7 @@ async function startContinuationRunOwned(
             return;
         }
 
-        const userId = get(userIdAtom);
+        const userId = get(runUserIdAtom);
         if (!userId) {
             logger(`${options.logPrefix}: No user ID found`, 1);
             return;
@@ -825,7 +827,7 @@ async function startAutoRetryRunOwned(
             return;
         }
 
-        const userId = get(userIdAtom);
+        const userId = get(runUserIdAtom);
         if (!userId) {
             logger(`${logPrefix}: No user ID found`, 1);
             return;
@@ -875,7 +877,7 @@ async function startAutoRetryRunOwned(
             // truncate, but its runs still have to leave the local view.
             if (threadId) {
                 let persistedRunIds: Set<string> | undefined;
-                if (Zotero.Beaver?.presence) {
+                if (Zotero.Beaver?.presence && !isLocalMode()) {
                     const observed = get(threadAdmissionAtom);
                     const generation = getCredentialGeneration();
                     const writer = currentWriter();
@@ -910,7 +912,8 @@ async function startAutoRetryRunOwned(
                     .filter(run => !persistedRunIds || persistedRunIds.has(run.id));
                 const expectedTailRunId = survivingRuns.at(-1)?.id ?? null;
                 const persistedRemovals = runIdsToRemove.filter(id => !persistedRunIds || persistedRunIds.has(id));
-                const outcome = persistedRemovals.length ? await truncateThreadOnServer(
+                // Local mode persists nothing; the local removal is the truncation.
+                const outcome = persistedRemovals.length && !isLocalMode() ? await truncateThreadOnServer(
                     threadId,
                     persistedRemovals,
                     expectedTailRunId,
@@ -1395,6 +1398,7 @@ const heldStopRunIds = new Set<string>();
  * stopped: switching chats then leaves it to the server rather than stopping it.
  */
 export function canLeaveReconnectingRun(get: Getter): boolean {
+    if (isLocalMode()) return false;
     const run = get(activeRunAtom);
     return !!run && isRunActive(run) && agentService.canLeaveRun(run.id);
 }
@@ -2004,7 +2008,7 @@ export function createWSCallbacks(
         // — retries commit their removal through `POST /truncate` before the
         // run request is sent.
         onThread: (newThreadId: string) => {
-            if (!bindWriter(writer, newThreadId)) { agentService.close(1000, 'Chat ownership changed'); return; }
+            if (!bindWriter(writer, newThreadId)) { activeAgentService().close(1000, 'Chat ownership changed'); return; }
             Zotero.Beaver?.threads?.invalidateViews();
             logger('WS onThread:', { threadId: newThreadId }, 1);
             set(currentThreadIdAtom, newThreadId);
@@ -2049,7 +2053,7 @@ export function createWSCallbacks(
                 return null;
             });
 
-            agentService.close();
+            activeAgentService().close();
             set(isWSChatPendingAtom, false);
             // Clear pending approvals and dismiss diff preview
             set(clearAllPendingApprovalsAtom);
@@ -2593,7 +2597,7 @@ async function executeWSRequest(
     // server has its cancel; say so while the new message waits.
     // Whether that stop got through is reported by `onPreviousRunNotStopped`
     // once this request has actually replaced the run.
-    const handoff = agentService.cancelHandoff();
+    const handoff = isLocalMode() ? null : agentService.cancelHandoff();
     const handoffMark = handoff ? ++cancelHandoffSeq : null;
     const endHandoff = () => {
         if (handoffMark === cancelHandoffSeq) store.set(stoppingPreviousRunAtom, false);
@@ -2605,7 +2609,7 @@ async function executeWSRequest(
 
     connectLoopsInFlight++;
     const result = await connectWithRetry({
-        service: agentService,
+        service: activeAgentService(),
         request,
         callbacks: createWSCallbacks(set, () => attemptsMade, restoreComposer),
         logLabel: `run ${run.id}`,
@@ -2987,7 +2991,7 @@ const sendWSMessage = async (
 
             assertCredentialGeneration(accountGeneration);
             // Get user ID for the run
-            const userId = get(userIdAtom);
+            const userId = get(runUserIdAtom);
             if (!userId) {
                 logger('User ID not found', 1);
                 set(isWSChatPendingAtom, false);
@@ -3117,7 +3121,7 @@ async function startRegenerateRunOwned(
         }
 
         // Get user ID
-        const userId = get(userIdAtom);
+        const userId = get(runUserIdAtom);
         if (!userId) {
             logger(`${logPrefix}: No user ID found`, 1);
             return;
@@ -3172,7 +3176,7 @@ async function startRegenerateRunOwned(
             // failure. The pending flag stays set until cancel resolves so the
             // composer guard keeps blocking new sends during the flush.
             set(activeRunAtom, null);
-            await agentService.cancel();
+            await activeAgentService().cancel();
 
             // The earliest await in this function, and everything after it
             // reads live state: the thread id the truncate is addressed to,
@@ -3198,7 +3202,7 @@ async function startRegenerateRunOwned(
         intendedRunIds.add(targetRun.id);
         const settlementThreadId =
             get(currentThreadIdAtom) || targetRun.thread_id;
-        if (settlementThreadId && Zotero.Beaver?.presence) {
+        if (settlementThreadId && Zotero.Beaver?.presence && !isLocalMode()) {
             // A retry that stopped the running response says so while the
             // server ends it; otherwise the retry control shows the wait.
             const waitReason = activeRun ? 'stopping_previous' : undefined;
@@ -3407,7 +3411,9 @@ async function startRegenerateRunOwned(
                 .filter(run => !persistedRunIds || persistedRunIds.has(run.id));
             const expectedTailRunId = survivingRuns.at(-1)?.id ?? null;
             const persistedRemovals = runIdsToRemove.filter(id => !persistedRunIds || persistedRunIds.has(id));
-            const outcome = persistedRemovals.length ? await truncateThreadOnServer(
+            // Local mode persists nothing, so removing the runs from the local
+            // view below is the whole truncation.
+            const outcome = persistedRemovals.length && !isLocalMode() ? await truncateThreadOnServer(
                 threadId,
                 persistedRemovals,
                 expectedTailRunId,
@@ -3727,7 +3733,7 @@ export const closeWSConnectionAtom = atom(null, async (get, set) => {
     // A run stopped while it reconnects is stopped once the server has it
     // back. Until the server confirms, the chat waits for it.
     const activeRun = get(activeRunAtom);
-    const stopIsHeld = !!activeRun && isRunActive(activeRun) && agentService.isReattaching(activeRun.id);
+    const stopIsHeld = !isLocalMode() && !!activeRun && isRunActive(activeRun) && agentService.isReattaching(activeRun.id);
     set(abandonActiveRunLocallyAtom);
     if (stopIsHeld) {
         heldStopRunIds.add(activeRun.id);
@@ -3735,7 +3741,7 @@ export const closeWSConnectionAtom = atom(null, async (get, set) => {
     }
 
     // Send cancel message and close connection
-    await agentService.cancel();
+    await activeAgentService().cancel();
     set(isWSConnectedAtom, false);
     set(isWSReadyAtom, false);
 });
@@ -3761,8 +3767,9 @@ export const closeWSConnectionForShutdownAtom = atom(
     ) => {
         // Latch first: a send still preparing has nothing to close or abandon.
         clientShutDown = true;
-        if (!agentService.isConnected() && connectLoopsInFlight === 0) { releaseWriter(); return; }
-        agentService.close(1000, reason);
+        const service = activeAgentService();
+        if (!service.isConnected() && connectLoopsInFlight === 0) { releaseWriter(); return; }
+        service.close(1000, reason);
         if (options?.rememberInterruptedThread) rememberInterruptedThread(get);
         set(abandonActiveRunLocallyAtom);
     },
@@ -3782,6 +3789,8 @@ function rememberInterruptedThread(get: Getter): void {
     if (!activeRun || !isRunActive(activeRun)) return;
 
     const threadId = get(currentThreadIdAtom) || activeRun.thread_id;
+    // The account's id, not the run's: reopening loads the thread from the
+    // account's history, and a local-mode thread is not stored there.
     const userId = get(userIdAtom);
     if (!threadId || !userId) return;
 
@@ -4145,6 +4154,8 @@ export const sendBatchApprovalResponseAtom = atom(
 export const batchProgressAtom = atom((get) => selectLiveBatchProgress(get(allRunsAtom)));
 
 async function startContinuationRun(get: Getter, set: Setter, failedRunId: string, options: StartContinuationRunOptions): Promise<void> {
+    // Continuing picks up a run on the server; local mode has none to continue.
+    if (isLocalMode()) return;
     return withThreadWriter(get, set, guardedSet => startContinuationRunOwned(get, guardedSet, failedRunId, options));
 }
 
@@ -4204,7 +4215,10 @@ export async function withThreadWriter<T>(get: Getter, set: Setter, operation: (
             // tail: after a stopped or failed run that tail is stale.
             if (!(await writer.admission.catch(() => false))) return;
         } else if (
+            // Local mode keeps no server copy of a thread, so there is no
+            // server tail to reconcile against.
             presence &&
+            !isLocalMode() &&
             id &&
             writer?.preparing === 1 &&
             (!get(activeRunAtom) || (!isRunActive(get(activeRunAtom)) &&

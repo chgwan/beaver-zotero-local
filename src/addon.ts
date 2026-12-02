@@ -32,6 +32,8 @@ class Addon {
     public background?: import("./services/instanceBackground").InstanceBackground;
     public backgroundTasks = createBackgroundTaskSource();
     public preferences?: import("./services/instancePreferences").InstancePreferences;
+    /** Stops the CT exemption sync and withdraws Beaver's entries. */
+    public stopCtBypassSync?: () => void;
     public account?: import("./services/instanceAccount").InstanceAccount;
     public notePreviews = new NotePreviews();
     public syncPause = createSyncPauseService();
@@ -85,6 +87,10 @@ class Addon {
     public libraryScopeInitialized: boolean = false;
     /** Incremented whenever a library leaves `searchableLibraryIds`. */
     public libraryRevocations: number = 0;
+    /** Local mode, fixed at plugin startup; see `Zotero.Beaver.localMode`. */
+    public localMode: boolean = false;
+    /** Whether local mode is on because this build has no Beaver server settings. */
+    public localModeForced: boolean = false;
     // Lifecycle hooks
     public hooks: typeof hooks;
     // APIs

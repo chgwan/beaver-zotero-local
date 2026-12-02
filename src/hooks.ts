@@ -27,6 +27,7 @@ import { BeaverDB } from "./services/database";
 import { DocumentCache } from "./services/documentCache";
 import { createInstanceAccount } from './services/instanceAccount';
 import { InstancePreferences } from './services/instancePreferences';
+import { startCtBypassSync } from './services/ctBypassHosts';
 import { registerBeaverProtocolHandler, unregisterBeaverProtocolHandler } from "./services/protocolHandler";
 import { DevelopmentVoiceHarness } from "./services/voice/developmentHarness";
 import { NativeVoice } from "./services/voice/nativeVoice";
@@ -39,6 +40,7 @@ import {
 import { BeaverUIFactory } from "./ui/ui";
 import { cancelAllActiveTasks } from "./utils/backgroundTasks";
 import { compareVersions } from "./utils/compareVersions";
+import { hasBackendConfiguration, resolveLocalMode } from "./utils/backendConfiguration";
 import { configurePDFForBeaver } from "./utils/configurePDFForBeaver";
 import { initLocale } from "./utils/locale";
 import { clearPref, getPref, setPref } from "./utils/prefs";
@@ -90,6 +92,8 @@ async function disposeAccountServices(): Promise<void> {
     try { if (addon.background) await withShutdownTimeout(addon.background.dispose(), "disposeBackground"); }
     catch (error) { ztoolkit.log(`disposeBackground: ${error}`); }
     addon.background = undefined;
+    try { addon.stopCtBypassSync?.(); } catch (error) { ztoolkit.log(`stopCtBypassSync: ${error}`); }
+    addon.stopCtBypassSync = undefined;
     try { addon.preferences?.dispose(); } catch (error) { ztoolkit.log(`disposePreferences: ${error}`); }
     try { if (addon.account) await withShutdownTimeout(addon.account.dispose(), 'disposeAccount'); }
     catch (error) { ztoolkit.log(`disposeAccount: ${error}`); }
@@ -281,9 +285,28 @@ async function onStartup() {
     // -------- Store plugin version --------
     addon.pluginVersion = version;
     addon.preferences ??= new InstancePreferences();
+    // Fixed for this plugin load: the account and the backend access policy
+    // read this flag, never the pref, so toggling the pref takes effect on the
+    // next plugin load instead of cutting off a live session.
+    // A build without Beaver server settings has no backend to reach, so it
+    // always runs in local mode.
+    const localModeState = resolveLocalMode(getPref('localMode'), hasBackendConfiguration());
+    addon.localMode = localModeState.localMode;
+    addon.localModeForced = localModeState.forced;
+    // Local mode calls custom endpoints straight from Zotero; exempt the ones
+    // addressed by IP from Certificate Transparency (see ctBypassHosts.ts).
+    addon.stopCtBypassSync?.();
+    addon.stopCtBypassSync = startCtBypassSync(addon.preferences, addon.localMode);
     addon.account ??= createInstanceAccount();
     addon.threads.start(addon.account);
-    addon.account.start();
+    // The UI below must still load if the account cannot start, so the user
+    // can reach Preferences instead of seeing no Beaver at all.
+    try {
+        addon.account.start();
+    } catch (error) {
+        ztoolkit.log("Account failed to start", error);
+        Zotero.logError(error as Error);
+    }
     addon.localEndpoints ??= new InstanceLocalEndpoints();
     addon.localEndpoints.start(addon.account, addon.preferences);
     ztoolkit.log(`Plugin version: ${version}`);

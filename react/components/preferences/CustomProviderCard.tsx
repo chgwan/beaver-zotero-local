@@ -1,4 +1,5 @@
 import React, { useState, useCallback, useMemo, useRef, useEffect } from "react";
+import { useAtomValue } from "jotai";
 import Button from "@beaver/agent-ui/primitives/Button";
 import CopyButton from "../ui/buttons/CopyButton";
 import MenuButton from "@beaver/agent-ui/primitives/MenuButton";
@@ -22,7 +23,7 @@ import {
     customEndpointFormatHint,
     isOpenRouterApiBase,
     normalizeCustomModelFormat,
-    validateCustomProviderApiBase,
+    validateProviderApiBase,
 } from "../../types/settings";
 import { DocLink, ExternalLink, INTELLIGENCE_INDEX_URL } from "./components/SettingsElements";
 import {
@@ -30,6 +31,10 @@ import {
     RockPaperScissorsMove,
     RockPaperScissorsTestResult,
 } from "@beaver/agent-core/transport/clients/chatService";
+import { localModeEnabledAtom } from "../../atoms/localMode";
+import { isLoopbackEndpoint } from "@beaver/agent-local/config/localAgentConfig";
+import { plainHttpWarning, testLocalEndpoint } from "./localProviderTest";
+import { LocalProviderTestRunner } from "./localProviderTestRunner";
 
 interface CustomProviderCardProps {
     model: CustomChatModel;
@@ -76,13 +81,17 @@ const CustomProviderCard: React.FC<CustomProviderCardProps> = ({
     onToggleExpand,
     autoFocusName = false,
 }) => {
+    const localMode = useAtomValue(localModeEnabledAtom);
     const [testStatus, setTestStatus] = useState<TestStatus>('idle');
     const [testResult, setTestResult] = useState<RockPaperScissorsTestResult | null>(null);
     const [testError, setTestError] = useState<string | null>(null);
+    const [localTestMessage, setLocalTestMessage] = useState<string | null>(null);
     const [contextWindowText, setContextWindowText] = useState<string>(
         model.context_window != null ? String(model.context_window) : ''
     );
     const nameInputRef = useRef<HTMLInputElement>(null);
+    const testRunnerRef = useRef<LocalProviderTestRunner | null>(null);
+    if (!testRunnerRef.current) testRunnerRef.current = new LocalProviderTestRunner();
 
     // Focus the Name field when a newly added provider mounts in its expanded state.
     useEffect(() => {
@@ -90,6 +99,11 @@ const CustomProviderCard: React.FC<CustomProviderCardProps> = ({
             nameInputRef.current?.focus();
         }
     }, [autoFocusName]);
+
+    // Abort any in-flight local test on unmount so it can't set state afterward.
+    useEffect(() => {
+        return () => testRunnerRef.current?.dispose();
+    }, []);
 
     // --- Field updates (controlled by parent) ---
     const update = useCallback((patch: Partial<CustomChatModel>) => {
@@ -111,17 +125,25 @@ const CustomProviderCard: React.FC<CustomProviderCardProps> = ({
         }
     }, [update]);
 
-    // --- Validation (mirrors the backend security checks) ---
-    const apiBaseValidation = useMemo(() => validateCustomProviderApiBase(model.api_base), [model.api_base]);
+    // --- Validation (mirrors the backend security checks; local mode also
+    // allows http/localhost/private hosts since the request never leaves the
+    // user's machine) ---
+    const apiBaseValidation = useMemo(
+        () => validateProviderApiBase(model.api_base, { allowLocalEndpoints: localMode }),
+        [model.api_base, localMode],
+    );
     const format = normalizeCustomModelFormat(model.format);
     const formatHint = apiBaseValidation.valid ? customEndpointFormatHint(model.api_base, format) : null;
     const isOpenRouter = isOpenRouterApiBase(model.api_base);
     const hasName = !!model.name?.trim();
     const hasSnapshot = !!model.snapshot?.trim();
     const hasApiKey = !!model.api_key?.trim();
-    const isComplete = hasName && hasSnapshot && hasApiKey && apiBaseValidation.valid;
+    // Local mode lets a server on this machine run without a key.
+    const apiKeyOptional = localMode && isLoopbackEndpoint(model.api_base);
+    const isComplete = hasName && hasSnapshot && (hasApiKey || apiKeyOptional) && apiBaseValidation.valid;
+    const httpWarning = localMode && apiBaseValidation.valid ? plainHttpWarning(model.api_base) : null;
 
-    // --- Test endpoint ---
+    // --- Test endpoint (hosted: rock-paper-scissors through the backend) ---
     const runTest = useCallback(async (userMove: RockPaperScissorsMove) => {
         setTestStatus('loading');
         setTestResult(null);
@@ -151,6 +173,41 @@ const CustomProviderCard: React.FC<CustomProviderCardProps> = ({
             setTestError(error instanceof Error ? error.message : 'The provider test failed.');
         }
     }, [model, format]);
+
+    // --- Test endpoint (local mode: talk to the provider directly, no backend hop) ---
+    const runLocalTest = useCallback(async () => {
+        // Cancel a prior in-flight test (and stop applying its result) before starting this one.
+        const signal = testRunnerRef.current!.start();
+        setTestStatus('loading');
+        setLocalTestMessage(null);
+        setTestError(null);
+        // Resolved like a chat run's model, so the test and a chat agree.
+        const result = await testLocalEndpoint(
+            {
+                provider: model.provider,
+                api_base: model.api_base?.trim() || undefined,
+                format,
+                api_key: model.api_key?.trim() ?? '',
+                name: model.name?.trim() ?? '',
+                snapshot: model.snapshot?.trim() ?? '',
+                context_window: model.context_window,
+                supports_vision: model.supports_vision,
+            },
+            signal,
+        );
+        // Discard a result that arrived after unmount or after a newer test superseded this one.
+        if (!testRunnerRef.current!.isCurrent(signal)) return;
+        if (result.ok) {
+            setLocalTestMessage(result.message);
+            setTestStatus('success');
+        } else if (result.cancelled) {
+            // User-initiated cancellation, not a provider failure — don't show it as an error.
+            setTestStatus('idle');
+        } else {
+            setTestStatus('error');
+            setTestError(result.message);
+        }
+    }, [model]);
 
     const testMenuItems: MenuItem[] = useMemo(() => [
         { label: '', isDivider: true, onClick: () => {} },
@@ -268,8 +325,13 @@ const CustomProviderCard: React.FC<CustomProviderCardProps> = ({
                         <span className="display-flex flex-row items-start text-sm font-color-error">
                             <Icon icon={AlertIcon} className="flex-shrink-0 mt-020 mr-1" />
                             <span>
-                                {apiBaseValidation.error}{' '}
-                                <DocLink path="custom-models">Network requirements</DocLink>
+                                {apiBaseValidation.error}
+                                {!localMode && (
+                                    <>
+                                        {' '}
+                                        <DocLink path="custom-models">Network requirements</DocLink>
+                                    </>
+                                )}
                             </span>
                         </span>
                     )}
@@ -277,6 +339,12 @@ const CustomProviderCard: React.FC<CustomProviderCardProps> = ({
                         <span className="display-flex flex-row items-start text-sm" style={{ color: 'var(--tag-orange-secondary)' }}>
                             <Icon icon={AlertIcon} className="flex-shrink-0 mt-020 mr-1" />
                             <span>{formatHint}</span>
+                        </span>
+                    )}
+                    {httpWarning && (
+                        <span className="display-flex flex-row items-start text-sm" style={{ color: 'var(--tag-orange-secondary)' }}>
+                            <Icon icon={AlertIcon} className="flex-shrink-0 mt-020 mr-1" />
+                            <span>{httpWarning}</span>
                         </span>
                     )}
                 </label>
@@ -334,7 +402,7 @@ const CustomProviderCard: React.FC<CustomProviderCardProps> = ({
                             type="password"
                             value={model.api_key}
                             onChange={(e) => update({ api_key: e.target.value })}
-                            placeholder="sk-..."
+                            placeholder={apiKeyOptional ? "Optional for a server on this computer" : "sk-..."}
                             aria-label="API key"
                             className="chat-input text-base font-color-primary flex-1 min-w-0"
                         />
@@ -362,18 +430,33 @@ const CustomProviderCard: React.FC<CustomProviderCardProps> = ({
 
                 {/* Footer actions */}
                 <div className="display-flex flex-row items-center justify-between mt-1">
-                    <MenuButton
-                        menuItems={testMenuItems}
-                        header={testMenuHeader}
-                        customContent={testButtonCustomContent}
-                        variant="outline"
-                        width="220px"
-                        className="text-base"
-                        style={{ padding: '4px 6px' }}
-                        ariaLabel="Test endpoint"
-                        disabled={!isComplete && testStatus !== 'loading'}
-                        tooltipContent={!isComplete ? 'Fill in all required fields to test the endpoint.' : undefined}
-                    />
+                    {localMode ? (
+                        <Button
+                            variant="outline"
+                            icon={testStatus === 'loading' ? undefined : testStatus === 'success' ? TickIcon : undefined}
+                            onClick={runLocalTest}
+                            style={{ padding: '4px 6px' }}
+                            disabled={(!isComplete && testStatus !== 'loading') || testStatus === 'loading'}
+                            title={!isComplete ? 'Fill in all required fields to test the endpoint.' : undefined}
+                            loading={testStatus === 'loading'}
+                            loadingText="Testing..."
+                        >
+                            Test Endpoint
+                        </Button>
+                    ) : (
+                        <MenuButton
+                            menuItems={testMenuItems}
+                            header={testMenuHeader}
+                            customContent={testButtonCustomContent}
+                            variant="outline"
+                            width="220px"
+                            className="text-base"
+                            style={{ padding: '4px 6px' }}
+                            ariaLabel="Test endpoint"
+                            disabled={!isComplete && testStatus !== 'loading'}
+                            tooltipContent={!isComplete ? 'Fill in all required fields to test the endpoint.' : undefined}
+                        />
+                    )}
                     <div className="display-flex flex-row items-center gap-3">
                         <Button
                             variant="outline"
@@ -402,7 +485,23 @@ const CustomProviderCard: React.FC<CustomProviderCardProps> = ({
                 </div>
 
                 {/* Test result (shown below the Test button) */}
-                {testStatus === 'success' && testResult && (
+                {localMode && testStatus === 'success' && (
+                    <div
+                        className="display-flex flex-col gap-1 rounded-md px-2 py-15 text-base"
+                        style={{ border: '1px solid var(--tag-green-tertiary)', background: 'var(--tag-green-quinary)' }}
+                    >
+                        <div className="display-flex flex-row items-center gap-2 font-color-primary">
+                            <Icon icon={TickIcon} className="font-color-green" />
+                            <span className="font-medium">Endpoint works</span>
+                        </div>
+                        {localTestMessage && (
+                            <div className="font-color-secondary" style={{ fontStyle: 'italic' }}>
+                                “{localTestMessage}”
+                            </div>
+                        )}
+                    </div>
+                )}
+                {!localMode && testStatus === 'success' && testResult && (
                     <div
                         className="display-flex flex-col gap-1 rounded-md px-2 py-15 text-base"
                         style={{ border: '1px solid var(--tag-green-tertiary)', background: 'var(--tag-green-quinary)' }}

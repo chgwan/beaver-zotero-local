@@ -3,6 +3,7 @@ import { getPref, setPref } from '../../src/utils/prefs';
 import { getCustomChatModelsFromPreferences, CustomChatModel } from '../types/settings';
 import { logger } from '@beaver/agent-core/platform/logger';
 import { ProviderType, ReasoningEffort, AccessMode, ModelPricing, ModelConfig } from '@beaver/agent-core/types/models';
+import { localModeEnabledAtom } from './localMode';
 
 export type { ProviderType, ReasoningEffort, AccessMode, ModelPricing, ModelConfig };
 
@@ -134,12 +135,30 @@ export const availableModelsAtom = atom(
     }
 );
 
+/**
+ * Models the selector may offer. In local mode there is no account, so a
+ * Beaver-hosted or BYOK entry is never connectable — and a stale hosted list
+ * left in memory from an earlier signed-in session must not appear either.
+ * Only custom providers are ever selectable in local mode.
+ */
+export const selectableModelsAtom = atom((get) => {
+    const models = get(availableModelsAtom);
+    return get(localModeEnabledAtom) ? models.filter((model) => model.is_custom) : models;
+});
+
 
 /**
- * Derived atom that returns the default Beaver model from the available models
+ * Derived atom that returns the default Beaver model from the available models.
+ * In local mode there is no Beaver-hosted model to default to — the "default"
+ * is the first selectable (custom) model instead, matching what the menu
+ * offers.
  */
 export const beaverDefaultModelAtom = atom<ModelConfig | null>(
     get => {
+        if (get(localModeEnabledAtom)) {
+            const selectable = get(selectableModelsAtom);
+            return selectable.find((m) => m.is_default) ?? selectable[0] ?? null;
+        }
         const beaverModels = get(availableModelsAtom).filter((m) => m.allow_app_key && !m.is_custom);
         return beaverModels.find((m) => m.is_default) ?? beaverModels[0] ?? null;
     }
@@ -153,8 +172,13 @@ export const validateSelectedModelAtom = atom(
     null,
     (get, set) => {
         const selectedModel = get(selectedModelAtom);
-        const availableModels = get(availableModelsAtom);
-        
+        // In local mode, only custom-provider models are ever selectable — a
+        // hosted/BYOK model left over from an earlier signed-in session (or
+        // from `lastUsedModel`) must not validate as still selected.
+        const availableModels = get(localModeEnabledAtom)
+            ? get(selectableModelsAtom)
+            : get(availableModelsAtom);
+
         // Default model
         let defaultModel = availableModels.find(model => model.is_default) || null;
         if (!defaultModel && availableModels.length > 0) defaultModel = availableModels[0];

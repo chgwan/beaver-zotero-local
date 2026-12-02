@@ -92,6 +92,15 @@ declare namespace _ZoteroTypes {
       "maxAttachmentFileSizeMB": number;
       "tables.defaultLibraryID": number;
       "cloudPreparationConsent": string;
+      "localMode": boolean;
+      "localMaxRounds": number;
+      "localExcludedLibraries": string;
+      "localScholarlySearch": boolean;
+      "openAlexApiKey": string;
+      "semanticScholarApiKey": string;
+      "localWebSearch": boolean;
+      "localWebSearchMaxUses": number;
+      "ctBypassHosts": string;
     };
   }
 }

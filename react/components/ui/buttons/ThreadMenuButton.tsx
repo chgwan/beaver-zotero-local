@@ -14,6 +14,7 @@ import React, { useCallback, useState } from 'react';
 import { getSelectedCollection } from '../../../../src/utils/zoteroSelection';
 import { currentZoteroInstanceRef } from '../../../../src/utils/zoteroUtils';
 import { userAtom } from '../../../atoms/auth';
+import { localModeEnabledAtom } from '../../../atoms/localMode';
 import {
     currentThreadPinnedAtom,
     isPinPending,
@@ -61,6 +62,61 @@ interface ThreadMenuButtonProps {
     inWindow?: boolean;
 }
 
+export type ThreadMenuItemKey =
+    | 'rename' | 'pin' | 'thread-actions-divider'
+    | 'find' | 'open-in-window' | 'clipboard-divider'
+    | 'copy' | 'copy-link' | 'output-divider'
+    | 'save-note' | 'file-export'
+    | 'developer-divider' | 'copy-id'
+    | 'delete-divider' | 'delete';
+
+export type ThreadMenuDividerKey =
+    | 'thread-actions-divider'
+    | 'clipboard-divider'
+    | 'output-divider'
+    | 'developer-divider'
+    | 'delete-divider';
+
+export interface ThreadMenuVisibilityInput {
+    /** No local mode item is persisted server-side, so nothing here is either. */
+    localMode: boolean;
+    /** Rendered in the separate Beaver window, where "open in window" is moot. */
+    inWindow: boolean;
+    hasFileExport?: boolean;
+    isDevelopment?: boolean;
+}
+
+/**
+ * Which thread-menu entries to show, in order.
+ *
+ * Rename, pin, delete, "Open in Beaver window" and "Copy link to chat" all go
+ * through the Beaver backend or a persisted, shareable thread record — neither
+ * exists in local mode, so all five are hidden together rather than left to
+ * fail against the blocked backend. Adjacent group dividers are hidden with
+ * the groups they separate, so local mode never shows leading, trailing, or
+ * consecutive separators.
+ */
+export function threadMenuItemKeys({
+    localMode,
+    inWindow,
+    hasFileExport = false,
+    isDevelopment = false,
+}: ThreadMenuVisibilityInput): ThreadMenuItemKey[] {
+    return [
+        ...(localMode ? [] : (['rename', 'pin', 'thread-actions-divider'] as ThreadMenuItemKey[])),
+        'find',
+        ...(!inWindow && !localMode ? (['open-in-window'] as ThreadMenuItemKey[]) : []),
+        'clipboard-divider',
+        'copy',
+        ...(localMode ? [] : (['copy-link'] as ThreadMenuItemKey[])),
+        'output-divider',
+        'save-note',
+        ...(hasFileExport ? (['file-export'] as ThreadMenuItemKey[]) : []),
+        ...(isDevelopment ? (['developer-divider', 'copy-id'] as ThreadMenuItemKey[]) : []),
+        ...(localMode ? [] : (['delete-divider', 'delete'] as ThreadMenuItemKey[])),
+    ];
+}
+
 const ThreadMenuButton: React.FC<ThreadMenuButtonProps> = ({
     className = '',
     ariaLabel = 'Chat actions',
@@ -69,6 +125,7 @@ const ThreadMenuButton: React.FC<ThreadMenuButtonProps> = ({
     const surfaceWindow = useSurfaceWindow();
     const [, forceUpdate] = useState({});
     const threadId = useAtomValue(currentThreadIdAtom);
+    const localMode = useAtomValue(localModeEnabledAtom);
     const canOpenFinishedChat = useAtomValue(canOpenFinishedChatAtom);
     // Derived from the thread store, so this entry cannot disagree with the
     // chat lists. `null` means the open chat is not in the store yet — a
@@ -105,10 +162,14 @@ const ThreadMenuButton: React.FC<ThreadMenuButtonProps> = ({
     const handleMenuToggle = useCallback((isOpen: boolean) => {
         if (!isOpen) return;
         forceUpdate({});
+        // Neither pin state nor finished-chat availability has a local-mode
+        // meaning: pin/delete/open-in-window are hidden entirely below, so
+        // there is nothing here for either read to back.
+        if (localMode) return;
         void resolvePinnedState();
         setAvailabilityPending(true);
         void store.set(refreshFinishedChatAvailabilityAtom).finally(() => setAvailabilityPending(false));
-    }, [resolvePinnedState]);
+    }, [resolvePinnedState, localMode]);
 
     // The menu's content is built when it is opened, so the runs and their tool
     // results are read then rather than subscribed to — subscribing would
@@ -333,16 +394,22 @@ const ThreadMenuButton: React.FC<ThreadMenuButtonProps> = ({
         const hasParent = context.parentReference !== null;
         const pinPending = !!threadId && isPinPending(pinsPending, threadId);
 
+        const hasFileExport = Boolean(host.documentExport?.exportThreadToFile);
+        const isDevelopment = host.config?.isDevelopment() ?? false;
+
         // The chat's own housekeeping, ways to look at it, the clipboard, notes
         // and files made from it, and last, apart, deleting it.
-        const items: MenuItem[] = [
-            {
+        // `threadMenuItemKeys` decides which of these exist at all (backend-
+        // backed entries are absent, not merely disabled, in local mode); this
+        // just supplies their content.
+        const definitions: Record<Exclude<ThreadMenuItemKey, ThreadMenuDividerKey>, MenuItem> = {
+            rename: {
                 label: 'Rename chat…',
                 icon: EditIcon,
                 onClick: handleRenameChat,
                 disabled: !threadId,
             },
-            {
+            pin: {
                 label: isPinned ? 'Unpin chat' : 'Pin chat',
                 icon: isPinned ? PinOffIcon : PinIcon,
                 onClick: handleTogglePin,
@@ -356,8 +423,7 @@ const ThreadMenuButton: React.FC<ThreadMenuButtonProps> = ({
                     </span>
                 ) : undefined,
             },
-            menuDivider('thread-actions-divider'),
-            {
+            find: {
                 label: 'Find in chat',
                 icon: SearchIcon,
                 // Display only: the chord itself is handled by the sidebar.
@@ -366,7 +432,7 @@ const ThreadMenuButton: React.FC<ThreadMenuButtonProps> = ({
                 onClick: findControls.open,
                 disabled: !hasRuns || !findControls.isAvailable,
             },
-            ...(!inWindow ? [{
+            'open-in-window': {
                 label: "Open in Beaver window",
                 icon: PictureInPictureIcon,
                 disabled: !canOpenFinishedChat,
@@ -385,49 +451,53 @@ const ThreadMenuButton: React.FC<ThreadMenuButtonProps> = ({
                             threadId,
                         }).then(result => { if (result?.message) surfaceWindow.alert(result.message); }).catch(Zotero.logError);
                 },
-            }] : []),
-            menuDivider('clipboard-divider'),
-            {
+            },
+            copy: {
                 label: 'Copy chat',
                 icon: CopyIcon,
                 onClick: handleCopyThread,
                 disabled: !hasRuns,
             },
-            {
+            'copy-link': {
                 label: 'Copy link to chat',
                 icon: LinkIcon,
                 onClick: handleCopyThreadUrl,
                 disabled: !threadId,
             },
-            menuDivider('output-divider'),
-            saveAsNoteMenuItem({
+            'save-note': saveAsNoteMenuItem({
                 onSaveStandalone: handleSaveAsNote,
                 onSaveChild: handleSaveAsChildNote,
                 hasParent,
                 parentTitle: hasParent ? host.noteWriter?.childNoteParentTitle?.() : null,
                 disabled: !hasRuns,
             }),
-            ...(host.documentExport?.exportThreadToFile
-                ? [fileExportMenuItem(handleExportThread, !hasRuns)]
-                : []),
-            ...((host.config?.isDevelopment() ?? false) ? [
-                menuDivider('developer-divider'),
-                {
-                    label: 'Copy chat ID',
-                    icon: ToolsIcon,
-                    onClick: handleCopyThreadId,
-                    disabled: !threadId,
-                },
-            ] : []),
-            menuDivider('delete-divider'),
-            {
+            'file-export': fileExportMenuItem(handleExportThread, !hasRuns),
+            'copy-id': {
+                label: 'Copy chat ID',
+                icon: ToolsIcon,
+                onClick: handleCopyThreadId,
+                disabled: !threadId,
+            },
+            delete: {
                 label: 'Delete chat…',
                 icon: DeleteIcon,
                 onClick: handleDeleteChat,
                 disabled: !threadId,
             },
-        ];
-        return items;
+        };
+        const dividers: Record<ThreadMenuDividerKey, MenuItem> = {
+            'thread-actions-divider': menuDivider('thread-actions-divider'),
+            'clipboard-divider': menuDivider('clipboard-divider'),
+            'output-divider': menuDivider('output-divider'),
+            'developer-divider': menuDivider('developer-divider'),
+            'delete-divider': menuDivider('delete-divider'),
+        };
+
+        return threadMenuItemKeys({ localMode, inWindow, hasFileExport, isDevelopment }).map((key) =>
+            key in dividers
+                ? dividers[key as ThreadMenuDividerKey]
+                : definitions[key as Exclude<ThreadMenuItemKey, ThreadMenuDividerKey>],
+        );
     };
 
     return (

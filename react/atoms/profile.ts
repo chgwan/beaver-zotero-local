@@ -3,6 +3,9 @@ import { selectAtom } from 'jotai/utils';
 import { ExcludedLibrary, SafeProfileWithPlan, ProfileBalance, ProcessingMode, CreditPlanStatus, CreditBreakdown, CreditPlan } from "@beaver/agent-core/types/profile";
 import { ZoteroLibrary } from "@beaver/agent-core/types/zotero";
 import { compareVersions } from "../utils/compareVersions";
+import { isLibraryScopeKnown, readLocalExcludedLibrariesPref } from "../../src/services/libraryScope";
+import { localModeEnabledAtom } from "./localMode";
+import { preferencesRevisionAtom } from "./preferences";
 
 export const cloudConsentAtom = atom<'pending' | 'declined' | 'accepted'>('pending');
 
@@ -107,7 +110,20 @@ export function excludedEntryFromLibrary(library: Pick<ZoteroLibrary, 'is_group'
     return { type: 'user' };
 }
 
+/**
+ * The plugin realm's searchable set, re-read on every account publish.
+ *
+ * In local mode there is no profile: the plugin realm derives the scope from
+ * the local libraries and the local exclusion list, and publishes it before
+ * notifying renderers. Reading it here keeps the UI on the same allow/deny
+ * decisions the data handlers enforce.
+ */
+const pluginRealmScopeAtom = atom<number[] | null>((get) => {
+    get(accountRevisionAtom);
+    return isLibraryScopeKnown() ? [...(Zotero.Beaver?.searchableLibraryIds ?? [])] : null;
+});
 const searchableLibraryIdsSourceAtom = atom<number[]>((get) => {
+    if (get(localModeEnabledAtom)) return get(pluginRealmScopeAtom) ?? [];
     if (!get(isProfileLoadedAtom)) return [];
     const excluded = new Set(get(excludedLibrariesAtom).map(excludedEntryKey));
     return get(localZoteroLibrariesAtom)
@@ -130,6 +146,13 @@ export const searchableLibraryIdsAtom = selectAtom(
 );
 
 const excludedLibraryIdsSourceAtom = atom<number[]>((get) => {
+    if (get(localModeEnabledAtom)) {
+        const searchable = get(pluginRealmScopeAtom);
+        if (!searchable) return [];
+        return get(localZoteroLibrariesAtom)
+            .filter(lib => !searchable.includes(lib.library_id))
+            .map(lib => lib.library_id);
+    }
     const excluded = new Set(get(excludedLibrariesAtom).map(excludedEntryKey));
     return get(localZoteroLibrariesAtom)
         .filter(lib => excluded.has(libraryExclusionKey(lib)))
@@ -146,6 +169,17 @@ export const excludedLibraryIdsAtom = selectAtom(
 );
 
 /**
+ * The local exclusion list as currently stored in the `localExcludedLibraries`
+ * preference. In local mode the plugin realm observes the same preference and
+ * re-publishes the searchable scope when it changes. `null` means the stored
+ * value is invalid.
+ */
+export const localExcludedLibraryEntriesAtom = atom<ExcludedLibrary[] | null>((get) => {
+    get(preferencesRevisionAtom);
+    return readLocalExcludedLibrariesPref();
+});
+
+/**
  * Whether the library-access snapshot is ready to make allow/deny decisions.
  *
  * `searchableLibraryIdsAtom` intentionally remains fail-closed while the
@@ -154,6 +188,10 @@ export const excludedLibraryIdsAtom = selectAtom(
  * genuine "all libraries excluded" state.
  */
 export const isLibraryAccessReadyAtom = atom<boolean>((get) => {
+    if (get(localModeEnabledAtom)) {
+        return get(pluginRealmScopeAtom) !== null
+            && get(localZoteroLibrariesAtom).length > 0;
+    }
     return get(isProfileLoadedAtom)
         && get(profileWithPlanAtom) !== null
         && get(localZoteroLibrariesAtom).length > 0;

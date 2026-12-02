@@ -12,6 +12,7 @@ import { attachThreadProjection } from './runtime/threadProjection';
 import type { WSAgentActionExecuteRequest } from '@beaver/agent-core/protocol/agentProtocol';
 import { ZOTERO_AGENT_NAME, ZOTERO_PLUGIN_CLIENT_TYPE } from '@beaver/agent-core/protocol/agentProtocol';
 import { getTransportConfigurationError, setTransportConfig } from '@beaver/agent-core/transport/config';
+import { setBackendAccessPolicy } from '@beaver/agent-core/transport/backendAccessPolicy';
 import { setCredentialAdapter } from '@beaver/agent-core/transport/credentials';
 import { setSupabaseClientProvider } from '@beaver/agent-core/transport/supabaseClient';
 import { setThreadAgentName } from '@beaver/agent-core/transport/threadService';
@@ -37,8 +38,11 @@ import { sessionAtom } from './atoms/auth';
 import { isBackgroundWorkerRunningAtom } from './atoms/backgroundExtraction';
 import { currentMessageContentAtom, currentReaderAttachmentAtom, currentMessageItemsAtom, addItemToCurrentMessageItemsAtom, removeItemFromMessageAtom } from './atoms/messageComposition';
 import { allRunsAtom } from '@beaver/agent-core/run-state/atoms';
+import { flattenRunParts, selectRunForInspection } from './runtime/runPartsInspector';
+import { threadWarningsAtom } from './atoms/warnings';
 import { isTableToolName } from '@beaver/agent-core/run-state/tableResults';
-import { selectedModelAtom } from './atoms/models';
+import { selectedModelAtom, validateSelectedModelAtom } from './atoms/models';
+import { isLocalMode } from './atoms/localMode';
 import { preferencesRevisionAtom } from './atoms/preferences';
 import { accountGenerationAtom, accountRevisionAtom, isProfileLoadedAtom, profileWithPlanAtom, searchableLibraryIdsAtom } from './atoms/profile';
 import { runStatusPopupEnabledAtom } from './atoms/runStatusPopup';
@@ -146,6 +150,15 @@ setCredentialAdapter({
     getGeneration: () => instanceAccount.getGeneration(),
     reportSessionRejected: generation => { void instanceAccount.reportSessionRejected(generation); },
 });
+// Local mode reaches no Beaver server. Same probe as the plugin realm's, so
+// both bundles' copies of the transport layer agree: it answers from the
+// value at bundle load, which local mode is fixed to, and so keeps blocking
+// after the plugin object is torn down.
+const backendBlockedForLocalMode = isLocalMode();
+setBackendAccessPolicy(() => !backendBlockedForLocalMode);
+// Local mode never receives the backend model list, so a remembered hosted
+// model cannot run; fall back to a custom one before the first send.
+if (isLocalMode()) store.set(validateSelectedModelAtom);
 
 // Register the Zotero busy-context snapshot attached to outgoing WS
 // diagnostics, and the sync-pause resume handler released when a mutating
@@ -416,6 +429,16 @@ export function inspectRuntime(request?: { runId?: string; command?: string; thr
             return { entities: [...store.get(threadEntitiesAtom).values()] };
         case 'thread-state':
             return { id: runtime.id, threadId: store.get(currentThreadIdAtom), name: store.get(currentThreadNameAtom), run: store.get(activeRunAtom), draft: store.get(currentMessageContentAtom), presence: Zotero.Beaver.presence.getSnapshot() };
+        case 'run-parts': {
+            const target = selectRunForInspection(store.get(allRunsAtom), request.runId);
+            if (!target) return { error: 'run_not_found' };
+            return {
+                runId: target.id,
+                status: target.status,
+                parts: flattenRunParts(target),
+                warnings: store.get(threadWarningsAtom).filter(w => w.run_id === target.id).map(w => w.type),
+            };
+        }
         case 'thread-send':
             return store.set(sendWSMessageAtom, request.text ?? 'Reply with OK.').then(() => ({ ok: true }));
         case 'thread-stop':

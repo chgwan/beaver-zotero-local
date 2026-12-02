@@ -193,3 +193,32 @@ pref("maxAttachmentFileSizeMB", 100);
 pref("tables.defaultLibraryID", 0);
 
 pref("cloudPreparationConsent", "");
+
+// Local mode: run the agent inside the plugin against the user's own provider
+// instead of Beaver's backend. Read once at plugin startup, so a change takes
+// effect on the next plugin reload, not mid-session.
+pref("localMode", false);
+// Round cap for one local run: how many tool-calling turns before the loop
+// stops and reports. 0 or unset uses the built-in default.
+pref("localMaxRounds", 0);
+// Libraries local mode keeps away from the model: a JSON array in the same
+// shape as the account's excluded libraries, e.g. [{"type":"group","group_id":1}].
+// Read once at plugin startup in local mode, so a change applies on the next
+// plugin reload. An invalid value makes no library searchable.
+pref("localExcludedLibraries", "[]");
+// Local-mode literature search (OpenAlex and Semantic Scholar). Read at the
+// start of every local run, so changes apply without a restart. The API keys
+// are optional; without one, OpenAlex allows only a small daily budget and
+// Semantic Scholar a shared rate limit.
+pref("localScholarlySearch", true);
+pref("openAlexApiKey", "");
+pref("semanticScholarApiKey", "");
+// Local-mode web search through the model provider's own hosted search tool
+// (Anthropic, OpenAI, OpenRouter). Off by default because the provider may
+// bill per search. `localWebSearchMaxUses` caps searches per provider
+// request. Both are read at the start of every local run.
+pref("localWebSearch", false);
+pref("localWebSearchMaxUses", 3);
+// Hosts Beaver added to security.pki.certificate_transparency.disable_for_hosts
+// for IP-address custom endpoints, so it can remove only its own entries.
+pref("ctBypassHosts", "");
