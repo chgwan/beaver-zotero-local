@@ -76,6 +76,16 @@ Dependency install scripts are disabled in `.npmrc`; neither the build nor the t
 
 Run the unit tests with `npm test`.
 
+## Versioning
+
+Beaver Local uses standard 3-part SemVer (`<upstream-major>.<upstream-minor>.<patch>`), for example `0.28.1`:
+
+- The major and minor numbers track the [upstream Beaver](https://github.com/jlegewie/beaver-zotero) release series (for example `0.28`).
+- The patch number increments for each Beaver Local release on that series (`0.28.1`, `0.28.2`, ...), whether it adds local improvements or merges upstream patch updates, and resets when moving to a new upstream minor series (`0.29.1`).
+- Each GitHub release note records the exact upstream version/commit it is based on.
+
+Because `"version"` in `package.json` stays valid SemVer, `npm version` and `npm run release` (`zotero-plugin release`) work out of the box. Since upstream also publishes patch tags such as `v0.28.1`, fetch upstream without tags (`git fetch upstream --no-tags`, or configure `git config remote.upstream.tagOpt --no-tags`) so upstream tags do not collide with Beaver Local release tags (`v0.28.1`, `v0.28.2`, ...).
+
 ## Credits and license
 
 Beaver is created by [jlegewie](https://github.com/jlegewie); see the [upstream repository](https://github.com/jlegewie/beaver-zotero) and [beaverapp.ai](https://www.beaverapp.ai) for the full, hosted version. Local mode is developed by [chgwan](https://github.com/chgwan).
