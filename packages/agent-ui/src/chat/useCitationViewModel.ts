@@ -2,16 +2,20 @@ import { useMemo } from 'react';
 import { useAtomValue } from 'jotai';
 import { citationByKeyAtom, pageLabelsByAttachmentIdAtom } from '@beaver/agent-core/citations/atoms';
 import { externalReferenceItemMappingAtom } from '@beaver/agent-core/citations/externalReferences';
+import { webPageId } from '@beaver/agent-core/citations/externalRecords';
+import { webPageIsPdf } from '@beaver/agent-core/identity/webPages';
 import {
     Citation,
     getCitationPages,
     getContentKind,
     isExternalCitation,
     isExternalFileCitation,
+    type TableCitation,
 } from '@beaver/agent-core/types/citations';
 import {
     baseCitationKey,
     CitationRef,
+    getRequestedRef,
     getResolvedRef,
     LocatorKind,
     requestedCitationKey,
@@ -21,6 +25,21 @@ import { formatCitedPages, hasPageLabels, resolvePageLabelFromLabels, type PageL
 import { explicitPageLabel } from '../utils/locationDisplay';
 import { ZoteroItemReference } from '@beaver/agent-core/types/zotero';
 import { getHost } from '../host';
+
+/** A cited web page, as the citation shows and opens it. */
+export interface CitationWebPage {
+    /** The page's URL; null when the citation names none (not yet resolved). */
+    url: string | null;
+    /** A PDF: browsers ignore text fragments in it. */
+    isPdf: boolean;
+    title: string | null;
+    /** Publisher name or site, e.g. "World Health Organization", "who.int". */
+    site: string | null;
+    /** The site's icon as the citation carries it; `SiteIcon` draws it only if it is an inline image. */
+    icon: string | null;
+    /** When the page was published: "YYYY-MM-DD", "YYYY-MM" or "YYYY". */
+    published: string | null;
+}
 
 /**
  * Citation display state - explicit FSM for citation lifecycle.
@@ -62,6 +81,19 @@ function propBool(props: Record<string, unknown>, camel: string, kebab: string):
  *   <citation external_id="..."/>                - external reference
  * Legacy item_id/att_id/page attrs are still accepted by preprocessing.
  */
+function directCitation(value: unknown): Citation | undefined {
+    return value && typeof value === 'object' && typeof (value as Citation).citation_id === 'string'
+        ? (value as Citation)
+        : undefined;
+}
+
+/** The identity model of an assembled citation, as its tag would have parsed. */
+function propsFromCitation(citation: Citation): CitationPropsModel {
+    const ref = getRequestedRef(citation) ?? getResolvedRef(citation);
+    if (!ref) return { ok: false, requestedKey: '', consecutive: false, adjacent: false };
+    return { ok: true, ref, requestedKey: requestedCitationKey(ref), consecutive: false, adjacent: false };
+}
+
 export function readCitationProps(props: Record<string, unknown>): CitationPropsModel {
     const consecutive = propBool(props, 'dataConsecutive', 'data-consecutive');
     const adjacent = propBool(props, 'dataAdjacent', 'data-adjacent');
@@ -146,6 +178,8 @@ export interface CitationViewModel {
     isExternalFile: boolean;
     externalFileKey: string | null;
     externalSourceId?: string;
+    /** Set for a web page citation (`web-` id). */
+    webPage: CitationWebPage | null;
     /** Resolved Zotero identity (0 / '' when not a Zotero citation). */
     libraryID: number;
     itemKey: string;
@@ -171,6 +205,11 @@ export interface CitationViewModel {
     /** The cited pages for prose ("page 12", "PDF page 5"); "" without pages. */
     pageReference: string;
     pages: number[];
+    /**
+     * A table cell or row citation's stored preview. The chip names only the
+     * row's paper ("Smith et al. 2021"); the tooltip shows the rest.
+     */
+    table?: TableCitation;
 }
 
 /**
@@ -185,7 +224,14 @@ export interface CitationViewModel {
  * host-agnostic.
  */
 export function useCitationViewModel(props: Record<string, unknown>): CitationViewModel {
-    const parsedProps = useMemo(() => readCitationProps(props), [props]);
+    // A caller holding the assembled citation (a table's evidence) passes it as
+    // `citation`: it identifies itself and is its own metadata, so it never
+    // depends on the thread's store or on a tag naming it uniquely.
+    const direct = directCitation(props.citation);
+    const parsedProps = useMemo(
+        () => (direct ? propsFromCitation(direct) : readCitationProps(props)),
+        [props, direct],
+    );
 
     const citationDataByCitationKey = useAtomValue(citationByKeyAtom);
     const externalReferenceToZoteroItem = useAtomValue(externalReferenceItemMappingAtom);
@@ -207,9 +253,9 @@ export function useCitationViewModel(props: Record<string, unknown>): CitationVi
     const identity = useMemo(() => {
         const citationKey = parsedProps.requestedKey || '';
 
-        let metadata = citationKey
+        let metadata = direct ?? (citationKey
             ? citationDataByCitationKey[citationKey]
-            : undefined;
+            : undefined);
 
         if (!metadata && parsedProps.ok) {
             metadata = citationDataByCitationKey[baseCitationKey(parsedProps.ref)];
@@ -276,7 +322,7 @@ export function useCitationViewModel(props: Record<string, unknown>): CitationVi
             resolvedRef,
             externalSourceId,
         };
-    }, [parsedProps, citationDataByCitationKey]);
+    }, [parsedProps, citationDataByCitationKey, direct]);
 
     const {
         metadata,
@@ -298,6 +344,22 @@ export function useCitationViewModel(props: Record<string, unknown>): CitationVi
     const mappedZoteroItem = isExternal && externalSourceId
         ? externalReferenceToZoteroItem[externalSourceId]
         : undefined;
+
+    // A web page (`web-` id): as the resolved citation recorded it, so it
+    // renders the same in every thread and after an import.
+    const webPage = useMemo((): CitationWebPage | null => {
+        if (!isExternal || !webPageId(externalSourceId)) return null;
+        const page = metadata?.web_page;
+        const url = page?.url || null;
+        return {
+            url,
+            isPdf: webPageIsPdf(page?.content_type, url),
+            title: page?.title || null,
+            site: page?.site || null,
+            icon: page?.icon || null,
+            published: page?.published || null,
+        };
+    }, [isExternal, externalSourceId, metadata]);
 
     // Compute effective libraryID and itemKey (accounting for mapped external citations).
     const effectiveLibraryID = libraryID || mappedZoteroItem?.library_id || 0;
@@ -347,6 +409,9 @@ export function useCitationViewModel(props: Record<string, unknown>): CitationVi
         };
     }, [metadata, isExternalFile]);
 
+    // A table citation shows no locator: its chip names the row's paper.
+    const table = metadata?.citation_type === 'table' ? metadata.table : undefined;
+
     // Resolve page labels separately so page-label preload updates don't force
     // the citation/preview/HTML-stripping work above to recompute. The legacy
     // fallback (loading labels from the cited Zotero item) is delegated to the
@@ -358,6 +423,10 @@ export function useCitationViewModel(props: Record<string, unknown>): CitationVi
         let pageLabels: string[] = rawPages.map((p) => String(p));
         const contentKind = getContentKind(metadata);
         const noPages = { locatorDisplay: '', pageReference: '' };
+
+        if (table) {
+            return { pageLabels: [], ...noPages, pages: [] };
+        }
 
         if (contentKind === 'snapshot') {
             // Synthetic page numbers are a logical coordinate only; the snapshot
@@ -406,7 +475,7 @@ export function useCitationViewModel(props: Record<string, unknown>): CitationVi
             pageReference: display.reference,
             pages: rawPages,
         };
-    }, [rawPages, usePageLabels, resolvedRef, labelsByAttachmentId, metadata]);
+    }, [rawPages, usePageLabels, resolvedRef, labelsByAttachmentId, metadata, table]);
 
     return {
         metadata,
@@ -421,6 +490,7 @@ export function useCitationViewModel(props: Record<string, unknown>): CitationVi
         isExternalFile,
         externalFileKey,
         externalSourceId,
+        webPage,
         libraryID,
         itemKey,
         mappedZoteroItem,
@@ -436,5 +506,6 @@ export function useCitationViewModel(props: Record<string, unknown>): CitationVi
         locatorDisplay,
         pageReference,
         pages,
+        table,
     };
 }

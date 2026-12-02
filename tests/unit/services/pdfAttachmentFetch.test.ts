@@ -1,7 +1,9 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { fetchPdfAttachment } from '../../../src/services/pdfAttachmentFetch';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { fetchPdfAttachment, zoteroResolverSource } from '../../../src/services/pdfAttachmentFetch';
 import { LibraryMutations } from '../../../src/services/libraryMutations';
+import { createPdfFetchDiagnostics } from '../../../src/services/pdfFetchDiagnostics';
 
+vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
 vi.mock('../../../src/utils/systemTimers', () => ({ getSystemTimers: () => ({ setTimeout, clearTimeout }) }));
 
 function deferred<T>() {
@@ -22,6 +24,7 @@ let generation: number;
 let assertAccess: () => void;
 
 beforeEach(() => {
+    vi.clearAllMocks();
     mutations = new LibraryMutations();
     controller = new AbortController();
     allowed = true;
@@ -52,7 +55,7 @@ beforeEach(() => {
 
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
-const fetchPdf = () => fetchPdfAttachment(parent, [{ url: result.url }], controller.signal, assertAccess);
+const fetchPdf = () => fetchPdfAttachment(parent, [zoteroResolverSource([{ url: result.url }])], controller.signal, assertAccess);
 
 it('allows unrelated mutations and disposal while a download is stalled', async () => {
     const pending = deferred<any>();
@@ -127,4 +130,203 @@ it('retains the queue and shutdown barrier until an admitted save settles', asyn
     await expect(fetch).resolves.toMatchObject({ attachment: { key: 'SAVEDPDF' } });
     await disposal;
     expect(remove).toHaveBeenCalled();
+});
+
+describe('failure diagnostics', () => {
+    const cloudflare403 = {
+        message: 'HTTP 403',
+        status: 403,
+        xmlhttp: { getResponseHeader: (name: string) => (name === 'cf-mitigated' ? 'challenge' : null) },
+    };
+
+    /** Drives the hooks the way `downloadFirstAvailableFile` does for each resolver entry. */
+    const driveEntries = (steps: Array<{ method: string; url: string; error?: unknown; wins?: boolean }>) =>
+        async (_resolvers: unknown, _path: string, options: any) => {
+            for (const step of steps) {
+                options.onAccessMethodStart(step.method);
+                try {
+                    await options.onBeforeRequest(step.url);
+                    if (step.error) throw step.error;
+                    if (step.wins) return result;
+                } catch (error) {
+                    options.onRequestError(error);
+                }
+            }
+            return false;
+        };
+
+    it('records a failed entry and the winning entry that follows it', async () => {
+        const diagnostics = createPdfFetchDiagnostics();
+        download.mockImplementation(driveEntries([
+            { method: 'doi', url: 'https://doi.org/10.1/x', error: cloudflare403 },
+            { method: 'openalex', url: 'https://oa.example/paper.pdf', wins: true },
+        ]));
+        await fetchPdfAttachment(parent, [zoteroResolverSource([{ url: result.url }])], controller.signal, assertAccess, diagnostics);
+        expect(diagnostics.attempts()).toEqual([
+            { accessMethod: 'doi', host: 'doi.org', outcome: 'bot_challenge', status: 403 },
+            { accessMethod: 'openalex', host: 'oa.example', outcome: 'ok' },
+        ]);
+    });
+
+    it('still sets the access method of the winning entry', async () => {
+        download.mockImplementation(driveEntries([{ method: 'openalex', url: 'https://oa.example/p.pdf', wins: true }]));
+        await expect(fetchPdfAttachment(parent, [zoteroResolverSource([])], controller.signal, assertAccess, createPdfFetchDiagnostics()))
+            .resolves.toMatchObject({ accessMethod: 'openalex' });
+    });
+
+    it('reports a skipped CAPTCHA URL as an attempt', async () => {
+        const diagnostics = createPdfFetchDiagnostics();
+        (Zotero as any).BrowserRequest = { getEntryForURL: (url: string) => (url.includes('captcha.example') ? { captchaLocator: '#c' } : null) };
+        download.mockImplementation(driveEntries([{ method: 'url', url: 'https://captcha.example/a' }]));
+        await expect(fetchPdfAttachment(parent, [zoteroResolverSource([])], controller.signal, assertAccess, diagnostics))
+            .resolves.toEqual({ attachment: null });
+        expect(diagnostics.attempts()).toEqual([{ accessMethod: 'url', host: 'captcha.example', outcome: 'captcha_skipped' }]);
+        expect(diagnostics.failureReason({ resolverCount: 1, threw: false })).toBe('captcha_skipped');
+    });
+
+    it('reports no_pdf_found when a page yields no file and Zotero moves on silently', async () => {
+        const diagnostics = createPdfFetchDiagnostics();
+        download.mockImplementation(driveEntries([{ method: 'url', url: 'https://publisher.example/article' }]));
+        await fetchPdfAttachment(parent, [zoteroResolverSource([])], controller.signal, assertAccess, diagnostics);
+        expect(diagnostics.failureReason({ resolverCount: 1, threw: false })).toBe('no_pdf_found');
+    });
+
+    it('reports timeout when the budget elapses mid-download and keeps the attempt in flight', async () => {
+        vi.useFakeTimers();
+        const diagnostics = createPdfFetchDiagnostics();
+        const pending = deferred<any>();
+        download.mockImplementation(async (_resolvers: unknown, _path: string, options: any) => {
+            options.onAccessMethodStart('doi');
+            await options.onBeforeRequest('https://doi.org/10.1/x');
+            return pending.promise;
+        });
+        const fetch = fetchPdfAttachment(parent, [zoteroResolverSource([])], controller.signal, assertAccess, diagnostics);
+        const rejected = expect(fetch).rejects.toThrow('timed out');
+        await vi.advanceTimersByTimeAsync(60_000);
+        await rejected;
+        expect(diagnostics.failureReason({ resolverCount: 1, threw: true })).toBe('timeout');
+        expect(diagnostics.attempts()).toEqual([{ accessMethod: 'doi', host: 'doi.org', outcome: 'cancelled' }]);
+        pending.resolve(result);
+        await vi.advanceTimersByTimeAsync(0);
+    });
+
+    it('does not report timeout when the task is aborted', async () => {
+        vi.useFakeTimers();
+        const diagnostics = createPdfFetchDiagnostics();
+        download.mockReturnValue(deferred<any>().promise);
+        const fetch = fetchPdfAttachment(parent, [zoteroResolverSource([])], controller.signal, assertAccess, diagnostics);
+        const rejected = expect(fetch).rejects.toThrow('timed out');
+        await vi.advanceTimersByTimeAsync(0);
+        controller.abort();
+        await rejected;
+        expect(diagnostics.failureReason({ resolverCount: 1, threw: true })).toBe('error');
+    });
+
+    it('reports unsupported_type when the downloaded file cannot be attached', async () => {
+        const diagnostics = createPdfFetchDiagnostics();
+        download.mockImplementation(async (_resolvers: unknown, _path: string, options: any) => {
+            options.onAccessMethodStart('url');
+            await options.onBeforeRequest('https://a.example/file.zip');
+            return { ...result, mimeType: 'application/zip' };
+        });
+        await expect(fetchPdfAttachment(parent, [zoteroResolverSource([])], controller.signal, assertAccess, diagnostics)).rejects.toThrow('unsupported type');
+        expect(diagnostics.failureReason({ resolverCount: 1, threw: true })).toBe('unsupported_type');
+        expect(diagnostics.attempts()).toEqual([{ accessMethod: 'url', host: 'a.example', outcome: 'not_pdf' }]);
+    });
+
+    it('reports error when saving fails after a successful download', async () => {
+        const diagnostics = createPdfFetchDiagnostics();
+        download.mockImplementation(driveEntries([
+            { method: 'doi', url: 'https://doi.org/x', error: { message: 'HTTP 404', status: 404 } },
+            { method: 'oa', url: 'https://oa.example/p.pdf', wins: true },
+        ]));
+        save.mockRejectedValue(new Error('disk full'));
+        await expect(fetchPdfAttachment(parent, [zoteroResolverSource([])], controller.signal, assertAccess, diagnostics)).rejects.toThrow('disk full');
+        expect(diagnostics.failureReason({ resolverCount: 2, threw: true })).toBe('error');
+    });
+
+    it('works without a tracker', async () => {
+        download.mockImplementation(driveEntries([{ method: 'oa', url: 'https://oa.example/p.pdf', wins: true }]));
+        await expect(fetchPdfAttachment(parent, [zoteroResolverSource([])], controller.signal, assertAccess)).resolves.toMatchObject({ accessMethod: 'oa' });
+    });
+});
+
+describe('ordered sources', () => {
+    const serverFile = (overrides: Record<string, unknown> = {}) => ({
+        directory: '/tmp/server-pdf',
+        path: '/tmp/server-pdf/file.pdf',
+        url: 'https://repo.example/paper',
+        mimeType: 'application/pdf',
+        props: { articleVersion: 'acceptedVersion' },
+        accessMethod: 'openalex_content',
+        ...overrides,
+    });
+
+    it('does not ask a later source once an earlier one found a file', async () => {
+        const fallback = vi.fn();
+        await expect(fetchPdfAttachment(parent, [zoteroResolverSource([{ url: result.url }]), fallback], controller.signal, assertAccess))
+            .resolves.toMatchObject({ attachment: { key: 'PDFKEYAA' } });
+        expect(fallback).not.toHaveBeenCalled();
+    });
+
+    it('attaches the next source file when the cascade finds none, with its own url and access method', async () => {
+        download.mockResolvedValue(false);
+        const fallback = vi.fn().mockResolvedValue(serverFile());
+
+        await expect(fetchPdfAttachment(parent, [zoteroResolverSource([{ url: result.url }]), fallback], controller.signal, assertAccess))
+            .resolves.toEqual({ attachment: { key: 'PDFKEYAA' }, accessMethod: 'openalex_content' });
+
+        expect(fallback).toHaveBeenCalledWith(expect.objectContaining({ item: parent, signal: controller.signal }));
+        expect(save).toHaveBeenCalledWith(expect.objectContaining({
+            directory: '/tmp/server-pdf',
+            url: 'https://repo.example/paper',
+            contentType: 'application/pdf',
+        }));
+    });
+
+    it('still asks the next source when the cascade runs out of budget', async () => {
+        vi.useFakeTimers();
+        download.mockReturnValue(deferred<any>().promise);
+        const fallback = vi.fn().mockResolvedValue(serverFile());
+
+        const fetch = fetchPdfAttachment(parent, [zoteroResolverSource([]), fallback], controller.signal, assertAccess);
+        await vi.advanceTimersByTimeAsync(60_000);
+
+        await expect(fetch).resolves.toMatchObject({ accessMethod: 'openalex_content' });
+    });
+
+    it('rethrows the first failure when no source found a file', async () => {
+        const first = vi.fn().mockRejectedValue(new Error('unsupported type'));
+        const second = vi.fn().mockResolvedValue(null);
+
+        await expect(fetchPdfAttachment(parent, [first, second], controller.signal, assertAccess)).rejects.toThrow('unsupported type');
+        expect(second).toHaveBeenCalled();
+    });
+
+    it('returns no attachment when every source comes back empty', async () => {
+        const sources = [vi.fn().mockResolvedValue(null), vi.fn().mockResolvedValue(null)];
+        await expect(fetchPdfAttachment(parent, sources, controller.signal, assertAccess)).resolves.toEqual({ attachment: null });
+    });
+
+    it('stops at a cancelled task instead of asking the next source', async () => {
+        const first = vi.fn().mockImplementation(async () => {
+            controller.abort();
+            throw new Error('PDF fetch cancelled or timed out');
+        });
+        const second = vi.fn();
+
+        await expect(fetchPdfAttachment(parent, [first, second], controller.signal, assertAccess)).rejects.toThrow('cancelled');
+        expect(second).not.toHaveBeenCalled();
+    });
+
+    it('stops when access was revoked while a source failed', async () => {
+        const first = vi.fn().mockImplementation(async () => {
+            allowed = false;
+            throw new Error('download failed');
+        });
+        const second = vi.fn();
+
+        await expect(fetchPdfAttachment(parent, [first, second], controller.signal, assertAccess)).rejects.toThrow('Access revoked');
+        expect(second).not.toHaveBeenCalled();
+    });
 });

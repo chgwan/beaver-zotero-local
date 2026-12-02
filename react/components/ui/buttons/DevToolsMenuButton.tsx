@@ -25,8 +25,7 @@ import { threadService } from '@beaver/agent-core/transport/threadService';
 import { libraryRefForLibraryID } from '../../../../src/utils/libraryIdentity';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { zoteroContextAtom } from '../../../atoms/zoteroContext';
-import { firstRunReturnRequestedAtom } from '../../../atoms/firstRun';
-import { whereToStartVisibleAtom } from '../../../atoms/whereToStart';
+import { firstRunPreviewAtom } from '../../../atoms/firstRun';
 import { logger } from '@beaver/agent-core/platform/logger';
 import { clearDocumentCache } from '../../../../src/services/backgroundProcessing/resetLocalState';
 
@@ -40,6 +39,12 @@ interface DevToolsMenuButtonProps {
  * TEMPORARY: Button component for dev testing functions - REMOVE BEFORE RELEASE
  * Shows PDF extraction testing and semantic search options in a dropdown menu
  */
+/** The item if it is a PDF, otherwise its first PDF attachment. */
+function selectedPdf(item: Zotero.Item): Zotero.Item | undefined {
+    if (item.isPDFAttachment()) return item;
+    return Zotero.Items.get(item.getAttachments()).find(attachment => attachment.isPDFAttachment());
+}
+
 const DevToolsMenuButton: React.FC<DevToolsMenuButtonProps> = ({ 
     className = '',
     ariaLabel = 'Dev Tools Menu',
@@ -47,8 +52,7 @@ const DevToolsMenuButton: React.FC<DevToolsMenuButtonProps> = ({
 }) => {
     const zoteroContext = useAtomValue(zoteroContextAtom);
     const [isResettingCache, setIsResettingCache] = useState(false);
-    const setFirstRunReturnRequested = useSetAtom(firstRunReturnRequestedAtom);
-    const setWhereToStartVisible = useSetAtom(whereToStartVisibleAtom);
+    const setFirstRunPreview = useSetAtom(firstRunPreviewAtom);
 
     // Log Zotero context state
     const handleLogZoteroContext = () => {
@@ -146,20 +150,10 @@ const DevToolsMenuButton: React.FC<DevToolsMenuButtonProps> = ({
             return;
         }
 
-        let pdfItem = selectedItems[0];
-
-        // If it's a parent item, try to get the first PDF attachment
-        if (!pdfItem.isPDFAttachment()) {
-            const attachmentIDs = pdfItem.getAttachments();
-            const pdfAttachment = attachmentIDs
-                .map(id => Zotero.Items.get(id))
-                .find(item => item.isPDFAttachment());
-            
-            if (!pdfAttachment) {
-                console.log("[PDF Test] Selected item is not a PDF and has no PDF attachments");
-                return;
-            }
-            pdfItem = pdfAttachment;
+        const pdfItem = selectedPdf(selectedItems[0]);
+        if (!pdfItem) {
+            console.log("[PDF Test] Selected item is not a PDF and has no PDF attachments");
+            return;
         }
 
         console.log("[PDF Test] Starting line-based extraction for:", pdfItem.getField("title") || pdfItem.getDisplayTitle());
@@ -528,20 +522,10 @@ const DevToolsMenuButton: React.FC<DevToolsMenuButtonProps> = ({
             return;
         }
 
-        let pdfItem = selectedItems[0];
-
-        // If it's a parent item, try to get the first PDF attachment
-        if (!pdfItem.isPDFAttachment()) {
-            const attachmentIDs = pdfItem.getAttachments();
-            const pdfAttachment = attachmentIDs
-                .map(id => Zotero.Items.get(id))
-                .find(item => item.isPDFAttachment());
-            
-            if (!pdfAttachment) {
-                console.log("[OCR Detection Test] Selected item is not a PDF and has no PDF attachments");
-                return;
-            }
-            pdfItem = pdfAttachment;
+        const pdfItem = selectedPdf(selectedItems[0]);
+        if (!pdfItem) {
+            console.log("[OCR Detection Test] Selected item is not a PDF and has no PDF attachments");
+            return;
         }
 
         const title = pdfItem.getField("title") || pdfItem.getDisplayTitle();
@@ -626,20 +610,10 @@ const DevToolsMenuButton: React.FC<DevToolsMenuButtonProps> = ({
             return;
         }
 
-        let pdfItem = selectedItems[0];
-
-        // If it's a parent item, try to get the first PDF attachment
-        if (!pdfItem.isPDFAttachment()) {
-            const attachmentIDs = pdfItem.getAttachments();
-            const pdfAttachment = attachmentIDs
-                .map(id => Zotero.Items.get(id))
-                .find(item => item.isPDFAttachment());
-            
-            if (!pdfAttachment) {
-                console.log("[PDF Search Test] Selected item is not a PDF and has no PDF attachments");
-                return;
-            }
-            pdfItem = pdfAttachment;
+        const pdfItem = selectedPdf(selectedItems[0]);
+        if (!pdfItem) {
+            console.log("[PDF Search Test] Selected item is not a PDF and has no PDF attachments");
+            return;
         }
 
         const title = pdfItem.getField("title") || pdfItem.getDisplayTitle();
@@ -710,14 +684,9 @@ const DevToolsMenuButton: React.FC<DevToolsMenuButtonProps> = ({
         }
     };
 
-    // Show the first-run suggestions page via the routing atom
-    const handleShowFirstRunPage = () => {
-        setFirstRunReturnRequested(true);
-    };
-
-    // Show the "Where should we start?" action launcher
+    // Preview the first-run page, whatever the account's first run is
     const handleShowWhereToStartPage = () => {
-        setWhereToStartVisible(true);
+        setFirstRunPreview(true);
     };
 
     // Create menu items for dev testing functions
@@ -731,12 +700,6 @@ const DevToolsMenuButton: React.FC<DevToolsMenuButtonProps> = ({
         {
             label: "Test Semantic Search",
             onClick: handleTestSemanticSearch,
-            icon: SearchIcon,
-            disabled: false,
-        },
-        {
-            label: "Show First Run Page",
-            onClick: handleShowFirstRunPage,
             icon: SearchIcon,
             disabled: false,
         },

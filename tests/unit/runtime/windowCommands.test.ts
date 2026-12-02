@@ -16,15 +16,14 @@ vi.mock('../../../src/services/threads/finishedChat', () => ({
     isFinishedChat: (...args: any[]) => state.finished(...args), hasThreadWriter: () => false,
     RESPONSE_FINISH_MESSAGE: 'Available when this response finishes.',
 }));
-vi.mock('../../../react/runtime/threadWriter', () => ({ currentWriter: () => state.writer }));
-vi.mock('../../../react/runtime/threadAdmission', async () => ({ threadAdmissionAtom: (await import('jotai')).atom(null) }));
+vi.mock('../../../src/services/agentRuns/runSession', () => ({ getSessionPort: () => ({ hasWriter: () => !!state.writer }) }));
+vi.mock('../../../src/services/agentRuns/threadAdmission', async () => ({ threadAdmissionAtom: (await import('jotai')).atom(null) }));
 vi.mock('../../../react/runtime/threadProjection', async () => ({ threadPresenceAtom: (await import('jotai')).atom({ claims: [] }) }));
 vi.mock('../../../react/atoms/agentRunAtoms', async () => ({ isWSChatPendingAtom: (await import('jotai')).atom(false) }));
 vi.mock('../../../react/events/eventManager', () => ({ eventManager: { dispatch: vi.fn() } }));
 import { windowCommands } from '../../../react/runtime/windowCommands';
 import { currentThreadIdAtom } from '@beaver/agent-core/run-state/atoms';
 import { currentMessageContentAtom } from '../../../react/atoms/messageComposition';
-import { windowSurfaceAtom } from '../../../react/atoms/windowSurface';
 
 beforeEach(() => {
     state.store = createStore();
@@ -37,26 +36,15 @@ beforeEach(() => {
     state.store.set(currentThreadIdAtom, 'current');
     state.store.set(currentMessageContentAtom, 'unsent draft');
 });
-it('table and chat commands preserve the destination chat and draft', async () => {
-    await windowCommands['show-table']({ surface: { variant: 'search', table: { id: 'table', columns: [], rows: [] } as any } });
-    expect(state.store.get(windowSurfaceAtom).kind).toBe('table');
-    await windowCommands['show-chat']();
-    expect(state.store.get(windowSurfaceAtom).kind).toBe('thread');
-    expect(state.store.get(currentThreadIdAtom)).toBe('current');
-    expect(state.store.get(currentMessageContentAtom)).toBe('unsent draft');
-    expect(state.load).not.toHaveBeenCalled();
-});
 it('does not replace a draft when its owner cancels', async () => {
     state.confirm.mockReturnValue(1);
     expect(await windowCommands['open-chat']({ threadId: 'requested' })).toEqual({ ok: false, canceled: true });
     expect(state.load).not.toHaveBeenCalled();
     expect(state.store.get(currentMessageContentAtom)).toBe('unsent draft');
 });
-it('reveals the composer and preserves its draft when loading fails', async () => {
-    await windowCommands['show-table']({ surface: { variant: 'search', table: { id: 'table', columns: [], rows: [] } as any } });
+it('preserves the draft when loading fails', async () => {
     state.load.mockResolvedValue(false);
     expect(await windowCommands['open-chat']({ threadId: 'requested' })).toEqual({ ok: false, canceled: true });
-    expect(state.store.get(windowSurfaceAtom).kind).toBe('thread');
     expect(state.store.get(currentMessageContentAtom)).toBe('unsent draft');
 });
 it('reveals the same chat without replacing its draft or asking to switch', async () => {
@@ -126,7 +114,7 @@ it('rejects navigation during destination loading', async () => {
 
 it.each(['preparing', 'in_progress', 'awaiting_deferred', 'unknown', 'active'])('disables the menu while requested activity is %s', async phase => {
     const { canOpenFinishedChatAtom } = await import('../../../react/runtime/windowCommands');
-    const { threadAdmissionAtom } = await import('../../../react/runtime/threadAdmission');
+    const { threadAdmissionAtom } = await import('../../../src/services/agentRuns/threadAdmission');
     const { isWSChatPendingAtom } = await import('../../../react/atoms/agentRunAtoms');
     const { activeRunAtom } = await import('@beaver/agent-core/run-state/atoms');
     state.store.set(threadAdmissionAtom, { threadId: 'current', tailRunId: null, activity: { state: 'idle', run_id: null } });
@@ -139,7 +127,7 @@ it.each(['preparing', 'in_progress', 'awaiting_deferred', 'unknown', 'active'])(
 
 it('keeps failed availability checks separate from the displayed history tail', async () => {
     const { refreshFinishedChatAvailabilityAtom, canOpenFinishedChatAtom } = await import('../../../react/runtime/windowCommands');
-    const { threadAdmissionAtom } = await import('../../../react/runtime/threadAdmission');
+    const { threadAdmissionAtom } = await import('../../../src/services/agentRuns/threadAdmission');
     const admission = { threadId: 'current', tailRunId: 'displayed', activity: { state: 'idle', run_id: null } };
     state.store.set(threadAdmissionAtom, admission);
     state.finished.mockResolvedValue(false);
@@ -154,7 +142,7 @@ it.each(['navigation', 'account', 'admission'])('ignores availability received a
     const { refreshFinishedChatAvailabilityAtom, canOpenFinishedChatAtom } = await import('../../../react/runtime/windowCommands');
     const { threadNavigationSeqAtom } = await import('../../../react/atoms/threads');
     const { accountGenerationAtom } = await import('../../../react/atoms/profile');
-    const { threadAdmissionAtom } = await import('../../../react/runtime/threadAdmission');
+    const { threadAdmissionAtom } = await import('../../../src/services/agentRuns/threadAdmission');
     let finish!: (value: boolean) => void;
     state.finished.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
     const refresh = state.store.set(refreshFinishedChatAvailabilityAtom);

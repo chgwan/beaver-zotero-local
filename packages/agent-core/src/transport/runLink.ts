@@ -21,7 +21,7 @@
  */
 
 import type { ConnectionFailureEvidence } from './connectionFailure';
-import type { UndeliveredActionResult, WSCallbacks } from '../protocol/agentProtocol';
+import type { ExecutedAction, UndeliveredActionResult, WSCallbacks } from '../protocol/agentProtocol';
 import { isPreparedJsonMessage, type PreparedJsonMessage } from './preparedJsonMessage';
 
 /**
@@ -30,6 +30,17 @@ import { isPreparedJsonMessage, type PreparedJsonMessage } from './preparedJsonM
  * heartbeat close (4000). A normal close (1000/1001) means the run is over.
  */
 export const REATTACH_CLOSE_CODES: ReadonlySet<number> = new Set([1005, 1006, 1011, 4000]);
+
+/** The action a backend request applies: only an `agent_action_execute` with an action id. */
+export function executedAction(eventName: string, request: Record<string, any>): ExecutedAction | null {
+    if (eventName !== 'agent_action_execute' || typeof request.action_id !== 'string') return null;
+    return {
+        actionId: request.action_id,
+        actionType: request.action_type,
+        actionData: request.action_data ?? {},
+        toolcallId: typeof request.toolcall_id === 'string' ? request.toolcall_id : null,
+    };
+}
 
 /** A reply to a backend request: the response, once the handler settles. */
 export interface RunReply {
@@ -41,7 +52,7 @@ export interface RunReply {
     /** Pings already written on `sentOn` when the response was. */
     pingMark: number;
     /** The agent action an `agent_action_execute` request applies. */
-    actionId: string | null;
+    action: ExecutedAction | null;
 }
 
 /** A prompt the server sent (approval, question, confirmation) and its answer. */
@@ -53,6 +64,8 @@ export interface RunPrompt {
 
 export class RunLink {
     readonly runId: string;
+    /** The run's thread: the request's, or the one the server assigned. */
+    threadId: string | null = null;
     /** The callbacks the run was started with; a reattach reuses them. */
     readonly callbacks: WSCallbacks;
     /** From `request_ack`; a run without one cannot be reattached. */
@@ -74,6 +87,10 @@ export class RunLink {
     stopSettled = false;
     /** When the current loss was noticed. */
     detachedAt: number | null = null;
+    /** Sockets lost since the run was last live, the first loss included. */
+    losses = 0;
+    /** Sockets opened to reattach the run since the current loss. */
+    reattachAttempts = 0;
     /** `Date.now()` after which the client stops trying to reattach. */
     deadline: number | null = null;
     /** How the socket was lost. */
@@ -83,6 +100,7 @@ export class RunLink {
     readonly ended: Promise<void>;
     private markEnded!: () => void;
 
+    private readonly stopController = new AbortController();
     private readonly replies = new Map<string, RunReply>();
     private readonly prompts = new Map<string, RunPrompt>();
     private held: Record<string, any>[] = [];
@@ -91,6 +109,16 @@ export class RunLink {
         this.runId = runId;
         this.callbacks = callbacks;
         this.ended = new Promise<void>((resolve) => { this.markEnded = resolve; });
+    }
+
+    /** Aborted once the user stops the run. */
+    get stopSignal(): AbortSignal {
+        return this.stopController.signal;
+    }
+
+    /** The user stopped the run: work its requests started stops too. */
+    markStopped(): void {
+        if (!this.stopController.signal.aborted) this.stopController.abort();
     }
 
     /** The service no longer carries this run. */
@@ -113,16 +141,16 @@ export class RunLink {
     }
 
     /**
-     * Start remembering the reply to `requestId`, which applies `actionId` if
-     * it executes an action. Returns the entry and its settle function.
+     * Start remembering the reply to `requestId`, which applies `action` if
+     * it executes one. Returns the entry and its settle function.
      */
     trackReply(
         requestId: string,
-        actionId: string | null = null,
+        action: ExecutedAction | null = null,
     ): { reply: RunReply; settle: (response: RunReply['response']) => void } {
         let resolve!: () => void;
         const settled = new Promise<void>((r) => { resolve = r; });
-        const reply: RunReply = { response: null, settled, sentOn: null, pingMark: 0, actionId };
+        const reply: RunReply = { response: null, settled, sentOn: null, pingMark: 0, action };
         this.replies.set(requestId, reply);
         return {
             reply,
@@ -136,7 +164,7 @@ export class RunLink {
     /** Whether any reply executes an action. */
     get hasActionReplies(): boolean {
         for (const reply of this.replies.values()) {
-            if (reply.actionId) return true;
+            if (reply.action) return true;
         }
         return false;
     }
@@ -147,14 +175,14 @@ export class RunLink {
      * executing.
      */
     async unconfirmedAppliedActions(): Promise<UndeliveredActionResult[]> {
-        const executes = [...this.replies.values()].filter((reply) => reply.actionId);
+        const executes = [...this.replies.values()].filter((reply) => reply.action);
         await Promise.all(executes.map((reply) => reply.settled));
         const applied: UndeliveredActionResult[] = [];
         for (const reply of executes) {
             const response = reply.response;
             if (!response || isPreparedJsonMessage(response)) continue;
             if (response.type !== 'agent_action_execute_response' || response.success !== true) continue;
-            applied.push({ actionId: reply.actionId!, resultData: response.result_data ?? {} });
+            applied.push({ actionId: reply.action!.actionId, resultData: response.result_data ?? {}, executed: reply.action! });
         }
         return applied;
     }
@@ -235,6 +263,7 @@ const PROMPTS = [
     { request: 'deferred_approval_request', response: 'deferred_approval_response', idField: 'action_id' },
     { request: 'credit_confirmation_request', response: 'credit_confirmation_response', idField: 'confirmation_id' },
     { request: 'batch_approval_request', response: 'batch_approval_response', idField: 'approval_id' },
+    { request: 'table_card_request', response: 'table_card_response', idField: 'card_id' },
     { request: 'ask_user_question_request', response: 'ask_user_question_response', idField: 'question_id' },
 ] as const;
 

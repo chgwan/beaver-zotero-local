@@ -17,6 +17,8 @@ const mocks = vi.hoisted(() => ({
     locateImportFile: vi.fn(),
     resolveImportItems: vi.fn(),
     checkUrlAllowed: vi.fn(),
+    createGuardedBrowser: vi.fn(),
+    landedOnBlockedHost: vi.fn(() => false),
     // utils / services
     cancelTasksForItem: vi.fn(),
     generateTaskId: vi.fn((...parts: unknown[]) => parts.join(':')),
@@ -30,6 +32,9 @@ const mocks = vi.hoisted(() => ({
     recheckExistingCollections: vi.fn(),
     coordinateLibraryMutation: vi.fn(async (work: () => Promise<unknown>) => work()),
     isPdfDocument: vi.fn(),
+    // import proposals and record files
+    fetchImportProposal: vi.fn(),
+    scheduleAttachInOrderTask: vi.fn(),
 }));
 
 vi.mock('../../../src/services/itemImport/zoteroApis', () => ({
@@ -49,7 +54,11 @@ vi.mock('../../../src/services/itemImport/provenance', () => ({
 }));
 vi.mock('../../../src/services/itemImport/recognizeFile', () => ({ locateImportFile: mocks.locateImportFile }));
 vi.mock('../../../src/services/itemImport/resolve', () => ({ resolveImportItems: mocks.resolveImportItems }));
-vi.mock('../../../src/services/itemImport/resolveUrl', () => ({ checkUrlAllowed: mocks.checkUrlAllowed }));
+vi.mock('../../../src/services/itemImport/resolveUrl', () => ({
+    checkUrlAllowed: mocks.checkUrlAllowed,
+    createGuardedBrowser: mocks.createGuardedBrowser,
+    landedOnBlockedHost: mocks.landedOnBlockedHost,
+}));
 vi.mock('../../../src/services/itemImport/duplicates', () => ({
     WEB_CONTENT_ITEM_TYPES: new Set(['webpage', 'blogPost', 'forumPost', 'newspaperArticle', 'magazineArticle', 'encyclopediaArticle', 'presentation']),
 }));
@@ -72,6 +81,8 @@ vi.mock('../../../src/services/collections/collectionMutations', () => ({
 }));
 vi.mock('../../../src/services/libraryMutations', () => ({ coordinateLibraryMutation: mocks.coordinateLibraryMutation }));
 vi.mock('../../../src/utils/attachmentFiles', () => ({ isPdfDocument: mocks.isPdfDocument }));
+vi.mock('../../../src/services/itemImport/importProposals', () => ({ fetchImportProposal: mocks.fetchImportProposal }));
+vi.mock('../../../src/services/itemImport/attachInOrder', () => ({ scheduleAttachInOrderTask: mocks.scheduleAttachInOrderTask }));
 
 import type { ImportItemProposedData } from '@beaver/agent-core/types/itemImport';
 import { ImportItemError, undoImportItem, writeImportItem } from '../../../src/services/itemImport/write';
@@ -141,6 +152,7 @@ beforeEach(() => {
     mocks.resolveLibraryRef.mockReset();
     mocks.resolveImportItems.mockReset();
     mocks.locateImportFile.mockReset();
+    mocks.fetchImportProposal.mockReset();
     saved = makeSavedItem();
     itemCtor = vi.fn();
     childNotes = [];
@@ -453,6 +465,35 @@ describe('writeImportItem finishing touches', () => {
         expect(saved.save).toHaveBeenCalled();
     });
 
+    it.each([
+        ['https://www.reuters.com/world/x', 'Beaver Metadata: search-result metadata (page could not be loaded)'],
+        ['https://www.nber.org/papers/w1.pdf', 'Beaver Metadata: search-result metadata (PDF could not be identified)'],
+    ])('names a failed page or PDF lookup of %s, not an identifier lookup', async (url, line) => {
+        await writeImportItem(journal({
+            source: { kind: 'external', input: 'web-MJNNMKH4ED', provider: 'exa', external_id: 'web-MJNNMKH4ED', url },
+            resolution: { method: 'fallback_metadata' },
+        }));
+        expect(saved.setField).toHaveBeenCalledWith('extra', line);
+    });
+
+    it('says an unidentified PDF link the user gave is named after the file', async () => {
+        await writeImportItem(journal({
+            source: { kind: 'url', input: 'url:https://www.nber.org/w31161.pdf', url: 'https://www.nber.org/w31161.pdf' },
+            resolution: { method: 'fallback_metadata' },
+            warnings: ['PDF not identified (Zotero could not identify w31161.pdf.); named after the file'],
+        }));
+        expect(saved.setField).toHaveBeenCalledWith('extra', 'Beaver Metadata: named after the file (PDF could not be identified)');
+    });
+
+    it('takes the failed lookup from the resolution warning over the link\'s shape', async () => {
+        await writeImportItem(journal({
+            source: { kind: 'external', input: 'web-MJNNMKH4ED', provider: 'exa', external_id: 'web-MJNNMKH4ED', url: 'https://iris.who.int/bitstreams/1/content' },
+            resolution: { method: 'fallback_metadata' },
+            warnings: ['PDF not identified (Zotero could not identify content.pdf.); using the search result\'s metadata'],
+        }));
+        expect(saved.setField).toHaveBeenCalledWith('extra', 'Beaver Metadata: search-result metadata (PDF could not be identified)');
+    });
+
     it('appends the metadata line to existing Extra without duplicating it', async () => {
         saved.getField.mockImplementation((name: string) => (name === 'extra' ? 'PMID: 1' : ''));
         await writeImportItem(journal({ resolution: { method: 'model_metadata' } }));
@@ -500,12 +541,62 @@ describe('writeImportItem attachments', () => {
         );
         expect(mocks.schedulePdfFetchTask).toHaveBeenCalledWith(1, 'ITEM0001', {
             pdfCandidates: [{ url: 'https://x.org/p.pdf' }],
+            guardedOnly: false,
             actionId: 'a1',
             runId: 'r1',
             threadId: 't1',
             onAttachmentResolved,
         });
         expect(result.attachment_status).toBe('pending');
+    });
+
+    it("passes the work's open-access status to the PDF fetch", async () => {
+        await writeImportItem(journal({ pdf_candidates: [{ url: 'https://x.org/p.pdf' } as any], oa_status: 'closed' }));
+        expect(mocks.schedulePdfFetchTask.mock.calls[0][2]).toMatchObject({ oaStatus: 'closed' });
+    });
+
+    it.each([
+        ['an identified PDF link', { resolution: { method: 'recognizer' } }],
+        ['a PDF link kept as the search result', { resolution: { method: 'fallback_metadata' }, warnings: ['PDF not identified (x); using the search result\'s metadata'] }],
+        ['the backend\'s web PDF candidate', { pdf_candidates: [{ url: 'https://x.org/p.pdf', access_method: 'web' }] }],
+    ])('fetches the PDF of %s only under the guard', async (_label, extra) => {
+        await writeImportItem(journal({
+            source: { kind: 'external', input: 'web-MJNNMKH4ED', provider: 'exa', external_id: 'web-MJNNMKH4ED' },
+            pdf_candidates: [{ url: 'https://x.org/p.pdf' } as any],
+            ...(extra as any),
+        }));
+        expect(mocks.schedulePdfFetchTask.mock.calls[0][2]).toMatchObject({ guardedOnly: true });
+    });
+
+    it('always tries the PDF link of a PDF-link import, even when the backend sent no candidate for it', async () => {
+        const link = 'https://papers.ssrn.com/sol3/Delivery.cfm/1.pdf';
+        await writeImportItem(journal({
+            source: { kind: 'url', input: `url:${link}`, url: link },
+            resolution: { method: 'recognizer' },
+            pdf_candidates: [],
+        }));
+        expect(mocks.schedulePdfFetchTask.mock.calls[0][2]).toMatchObject({
+            guardedOnly: true,
+            pdfCandidates: [{ url: link, access_method: 'web' }],
+        });
+    });
+
+    it('keeps the PDF link as a direct download when a page candidate names the same address', async () => {
+        const link = 'https://reports.example.org/report.pdf';
+        await writeImportItem(journal({
+            source: { kind: 'url', input: `url:${link}`, url: link },
+            resolution: { method: 'recognizer' },
+            pdf_candidates: [{ page_url: link, access_method: 'openalex' }],
+        }));
+        expect(mocks.schedulePdfFetchTask.mock.calls[0][2].pdfCandidates[0]).toEqual({ url: link, access_method: 'web' });
+    });
+
+    it('lets Zotero look for the PDF of a paper found on the web by its identifier', async () => {
+        await writeImportItem(journal({
+            source: { kind: 'external', input: 'web-MJNNMKH4ED', provider: 'exa', external_id: 'web-MJNNMKH4ED', identifier: { type: 'doi', value: '10.1/x' } },
+            pdf_candidates: [{ url: 'https://x.org/p.pdf' } as any],
+        }));
+        expect(mocks.schedulePdfFetchTask.mock.calls[0][2]).toMatchObject({ guardedOnly: false });
     });
 
     it('does not fetch a PDF for an item with no DOI, URL or candidates to look up', async () => {
@@ -552,6 +643,117 @@ describe('writeImportItem attachments', () => {
         );
         expect(mocks.schedulePdfFetchTask).not.toHaveBeenCalled();
         expect(result.attachment_status).toBe('pending');
+    });
+
+    describe('snapshot failure reasons', () => {
+        const runSnapshot = async () => {
+            const onAttachmentResolved = vi.fn();
+            await writeImportItem(
+                journal({ item: { itemType: 'webpage', title: 'Page' }, snapshot_url: 'https://x.org/page' }),
+                { threadId: 't1', onAttachmentResolved },
+            );
+            const task = mocks.scheduleBackgroundTask.mock.calls[0][2];
+            await task(new AbortController().signal);
+            return onAttachmentResolved.mock.calls[0][0];
+        };
+        const browserThatLoads = (loaded: boolean) => {
+            mocks.createGuardedBrowser.mockResolvedValue({
+                browser: { load: vi.fn(async () => loaded), destroy: vi.fn() },
+                release: vi.fn(),
+                blocked: () => false,
+            });
+        };
+
+        beforeEach(() => {
+            mocks.checkUrlAllowed.mockResolvedValue({ ok: true });
+            mocks.loadWebTranslationModules.mockReturnValue({ HiddenBrowser: {} });
+            mocks.landedOnBlockedHost.mockReturnValue(false);
+        });
+
+        it('reports url_blocked when the URL is not allowed', async () => {
+            mocks.checkUrlAllowed.mockResolvedValue({ ok: false, message: 'private address' });
+            expect(await runSnapshot()).toMatchObject({ attachmentStatus: 'failed', failureReason: 'url_blocked' });
+        });
+
+        it('reports url_blocked when the page reached a private-network address', async () => {
+            browserThatLoads(true);
+            mocks.landedOnBlockedHost.mockReturnValue(true);
+            expect(await runSnapshot()).toMatchObject({ failureReason: 'url_blocked' });
+        });
+
+        it('reports url_blocked when the guard cancels the page and the load returns false', async () => {
+            mocks.createGuardedBrowser.mockResolvedValue({
+                browser: { load: vi.fn(async () => false), destroy: vi.fn() },
+                release: vi.fn(),
+                blocked: () => true,
+            });
+            expect(await runSnapshot()).toMatchObject({ failureReason: 'url_blocked' });
+        });
+
+        it('reports url_blocked when the guard cancels the page and the load rejects', async () => {
+            mocks.createGuardedBrowser.mockResolvedValue({
+                browser: { load: vi.fn(async () => { throw new Error('NS_BINDING_ABORTED'); }), destroy: vi.fn() },
+                release: vi.fn(),
+                blocked: () => true,
+            });
+            expect(await runSnapshot()).toMatchObject({ failureReason: 'url_blocked' });
+        });
+
+        it('reports page_load_failed when the page answers with an error status', async () => {
+            mocks.createGuardedBrowser.mockResolvedValue({
+                browser: {
+                    load: vi.fn(async () => {
+                        throw Object.assign(new Error('Invalid response 404 Not Found for https://x.org/page'), { status: 404 });
+                    }),
+                    destroy: vi.fn(),
+                },
+                release: vi.fn(),
+                blocked: () => false,
+            });
+            expect(await runSnapshot()).toMatchObject({ failureReason: 'page_load_failed' });
+        });
+
+        it('reports page_load_failed when the page does not load', async () => {
+            browserThatLoads(false);
+            expect(await runSnapshot()).toMatchObject({ failureReason: 'page_load_failed' });
+        });
+
+        it('reports timeout when the load budget elapses', async () => {
+            browserThatLoads(true);
+            mocks.withTimeout.mockImplementation(async (work: Promise<unknown>) => {
+                work.catch(() => {});
+                throw Object.assign(new Error('timed out'), { code: 'timeout' });
+            });
+            expect(await runSnapshot()).toMatchObject({ failureReason: 'timeout' });
+        });
+
+        it('reports error for any other failure and no reason when the snapshot is captured', async () => {
+            mocks.loadWebTranslationModules.mockReturnValue(null);
+            expect(await runSnapshot()).toMatchObject({ failureReason: 'error' });
+
+            vi.clearAllMocks();
+            browserThatLoads(true);
+            Z.Attachments.importFromDocument = vi.fn(async () => makeSavedItem({ id: 700, key: 'SNAP0001' }));
+            Z.Items.getByLibraryAndKeyAsync = vi.fn(async () => saved);
+            mocks.loadWebTranslationModules.mockReturnValue({ HiddenBrowser: {} });
+            mocks.checkUrlAllowed.mockResolvedValue({ ok: true });
+            const payload = await runSnapshot();
+            expect(payload).toMatchObject({ attachmentStatus: 'available', accessMethod: 'snapshot' });
+            expect(payload.failureReason).toBeUndefined();
+        });
+
+        it('captures the snapshot when the load returns nothing, as on Zotero 7', async () => {
+            mocks.createGuardedBrowser.mockResolvedValue({
+                browser: { load: vi.fn(async () => undefined), destroy: vi.fn() },
+                release: vi.fn(),
+                blocked: () => false,
+            });
+            Z.Attachments.importFromDocument = vi.fn(async () => makeSavedItem({ id: 701, key: 'SNAP0002' }));
+            Z.Items.getByLibraryAndKeyAsync = vi.fn(async () => saved);
+            const payload = await runSnapshot();
+            expect(payload).toMatchObject({ attachmentStatus: 'available', accessMethod: 'snapshot' });
+            expect(payload.failureReason).toBeUndefined();
+        });
     });
 
     it('treats an unset automaticSnapshots preference as on and false as off', async () => {
@@ -685,6 +887,14 @@ describe('writeImportItem pending resolution (citation-derived actions)', () => 
         },
     });
 
+    beforeEach(() => {
+        // The backend prepares the same proposal the action embeds.
+        mocks.fetchImportProposal.mockImplementation(async () => {
+            const { library_id: _ignored, ...proposal } = pending();
+            return proposal;
+        });
+    });
+
     it('resolves at apply time and writes the resolved item with its method', async () => {
         mocks.resolveImportItems.mockResolvedValue([
             { key: 'W123', status: 'resolved', method: 'fallback_metadata', item: { itemType: 'journalArticle', title: 'Resolved' } },
@@ -730,6 +940,121 @@ describe('writeImportItem pending resolution (citation-derived actions)', () => 
     it('fails with resolution_failed when resolution returns nothing', async () => {
         mocks.resolveImportItems.mockResolvedValue([]);
         await expect(writeImportItem(pending())).rejects.toMatchObject({ code: 'resolution_failed' });
+    });
+});
+
+describe('writeImportItem external records prepared at click time', () => {
+    const citation = (): ImportItemProposedData => ({
+        library_id: 3,
+        collection_keys: ['COLL0001'],
+        tags: ['to-read'],
+        source: { kind: 'external', input: 'NCT03548935', external_id: 'NCT03548935', provider: 'clinicaltrials' },
+        pending_resolution: { fallback_item: { itemType: 'report', title: 'Embedded (stale)' } },
+    });
+    const trialProposal = (attachments: ImportItemProposedData['attachments']): ImportItemProposedData => ({
+        source: { kind: 'external', input: 'NCT03548935', external_id: 'NCT03548935', provider: 'clinicaltrials' },
+        pending_resolution: { fallback_item: { itemType: 'report', title: 'Current title' } },
+        pdf_candidates: [{ url: 'https://oa.example/a.pdf' }],
+        attachments,
+    });
+
+    beforeEach(() => {
+        mocks.resolveWriteTargetLibrary.mockReturnValue({ ok: true, libraryID: 1 });
+        mocks.resolveImportItems.mockImplementation(async (specs: any[]) => [
+            { key: specs[0].key, status: 'resolved', method: 'fallback_metadata', item: specs[0].fallback_item },
+        ]);
+    });
+
+    it('writes the fresh proposal, keeping the action\'s library, collections and tags', async () => {
+        mocks.fetchImportProposal.mockResolvedValue(trialProposal(null));
+        mocks.recheckExistingCollections.mockReturnValue([]);
+        await writeImportItem(citation());
+        expect(mocks.fetchImportProposal).toHaveBeenCalledWith('NCT03548935', 'clinicaltrials');
+        expect(mocks.resolveImportItems.mock.calls[0][0][0].fallback_item).toEqual({ itemType: 'report', title: 'Current title' });
+        expect(savedJson()).toMatchObject({ title: 'Current title' });
+        expect(mocks.resolveWriteTargetLibrary).toHaveBeenCalledWith(expect.objectContaining({ library_id: 3 }));
+        expect(mocks.recheckExistingCollections).toHaveBeenCalledWith(['COLL0001'], 1);
+        expect(saved.fromJSON.mock.calls[0][0].tags).toEqual([{ tag: 'to-read', type: 0 }]);
+    });
+
+    it("uses the fresh proposal's open-access status for the PDF fetch", async () => {
+        mocks.fetchImportProposal.mockResolvedValue({ ...trialProposal(null), oa_status: 'closed' });
+        await writeImportItem({ ...citation(), oa_status: 'gold' });
+        expect(mocks.schedulePdfFetchTask.mock.calls[0][2]).toMatchObject({ oaStatus: 'closed' });
+    });
+
+    it('stamps a record without an identifier as search-result metadata, not a failed lookup', async () => {
+        mocks.fetchImportProposal.mockResolvedValue(trialProposal([]));
+        await writeImportItem(citation());
+        expect(savedJson().extra).toContain('Beaver Metadata: search-result metadata');
+        expect(savedJson().extra).not.toContain('identifier lookup failed');
+    });
+
+    it('fails without writing when the proposal cannot be prepared, instead of using embedded data', async () => {
+        mocks.fetchImportProposal.mockRejectedValue(new ImportItemError('provider_unavailable', 'ClinicalTrials.gov is unavailable right now. Try importing again in a few minutes.'));
+        await expect(writeImportItem(citation())).rejects.toMatchObject({ code: 'provider_unavailable' });
+        expect(mocks.resolveImportItems).not.toHaveBeenCalled();
+        expect(itemCtor).not.toHaveBeenCalled();
+    });
+
+    it('prepares a result row with no action from its external id alone', async () => {
+        mocks.fetchImportProposal.mockResolvedValue(trialProposal(null));
+        await writeImportItem({ source: { kind: 'external', input: 'NCT03548935', external_id: 'NCT03548935' } }, { libraryId: 1 });
+        expect(savedJson()).toMatchObject({ title: 'Current title' });
+    });
+
+    it('resolves an unresolved action without an external id from its embedded data', async () => {
+        await writeImportItem({ library_id: 1, source: { kind: 'url', input: 'https://x.org' }, pending_resolution: { fallback_item: { itemType: 'webpage', title: 'Page' } } });
+        expect(mocks.fetchImportProposal).not.toHaveBeenCalled();
+        expect(savedJson()).toMatchObject({ title: 'Page' });
+    });
+
+    it('attaches the files a record names, in order, and skips PDF discovery', async () => {
+        const files = [
+            { url: 'https://cdn.example/Prot_002.pdf', title: 'Study Protocol (2019-03-29)', content_type: 'application/pdf' },
+            { url: 'https://cdn.example/SAP_003.pdf', title: 'Statistical Analysis Plan (2020-07-03)', content_type: 'application/pdf' },
+        ];
+        mocks.fetchImportProposal.mockResolvedValue(trialProposal(files));
+        const result = await writeImportItem(citation(), { actionId: 'a1', threadId: 't1' });
+        expect(result.attachment_status).toBe('pending');
+        expect(mocks.scheduleAttachInOrderTask).toHaveBeenCalledWith(1, 'ITEM0001', files, expect.objectContaining({ actionId: 'a1', threadId: 't1' }));
+        expect(mocks.schedulePdfFetchTask).not.toHaveBeenCalled();
+    });
+
+    it('runs no PDF discovery for a record that has no files', async () => {
+        mocks.fetchImportProposal.mockResolvedValue(trialProposal([]));
+        const result = await writeImportItem(citation());
+        expect(result.attachment_status).toBe('none');
+        expect(mocks.scheduleAttachInOrderTask).not.toHaveBeenCalled();
+        expect(mocks.schedulePdfFetchTask).not.toHaveBeenCalled();
+    });
+
+    it('also attaches the files of an approved create_items item', async () => {
+        const files = [{ url: 'https://cdn.example/Prot_SAP_000.pdf', title: 'Protocol', content_type: 'application/pdf' }];
+        await writeImportItem({ ...journal(), attachments: files });
+        expect(mocks.scheduleAttachInOrderTask).toHaveBeenCalledWith(1, 'ITEM0001', files, expect.anything());
+        expect(mocks.schedulePdfFetchTask).not.toHaveBeenCalled();
+    });
+
+    it('tries translator PDF links before the record\'s candidates', async () => {
+        mocks.fetchImportProposal.mockResolvedValue({
+            source: { kind: 'external', input: 'W1', external_id: 'W1' },
+            pending_resolution: { identifier: { type: 'doi', value: '10.1/x' }, fallback_item: { itemType: 'journalArticle', title: 'T' } },
+            pdf_candidates: [{ url: 'https://oa.example/a.pdf' }, { url: 'https://arxiv.org/pdf/1.pdf' }],
+        });
+        mocks.resolveImportItems.mockResolvedValue([{
+            key: 'W1', status: 'resolved', method: 'translator',
+            item: { itemType: 'journalArticle', title: 'T', DOI: '10.1/x' },
+            attachment_urls: [
+                { url: 'https://arxiv.org/pdf/1.pdf', mime_type: 'application/pdf' },
+                { url: 'https://arxiv.org/abs/1', mime_type: 'text/html', snapshot: true },
+            ],
+        }]);
+        await writeImportItem({ library_id: 1, source: { kind: 'external', input: 'W1', external_id: 'W1' } });
+        expect(mocks.schedulePdfFetchTask.mock.calls[0][2].pdfCandidates).toEqual([
+            { url: 'https://arxiv.org/pdf/1.pdf', access_method: 'translator' },
+            { url: 'https://oa.example/a.pdf' },
+        ]);
     });
 });
 

@@ -9,10 +9,16 @@ export { default as Citation } from './Citation';
 
 export { default as CitedSourcesList } from './CitedSourcesList';
 
+export { default as MarkdownLink } from './MarkdownLink';
+export type { MarkdownLinkProps } from './MarkdownLink';
+
 export { readCitationProps, useCitationViewModel } from './useCitationViewModel';
 export type { CitationDisplayState, CitationViewModel } from './useCitationViewModel';
 
 export { useCitationMarker } from './useCitationMarker';
+
+export { default as RenderErrorBoundary, RenderErrorNotice } from './RenderErrorBoundary';
+export type { RenderErrorBoundaryProps, RenderErrorNoticeProps } from './RenderErrorBoundary';
 
 export { hasAlternateModifier, useAlternateActivation } from './useAlternateActivation';
 export type { AlternateActivation } from './useAlternateActivation';
@@ -86,8 +92,8 @@ export {
     findMatchRanges,
     useFindQuery,
 } from './findContext';
-export type { FindMatchRange, FindQueryProviderProps } from './findContext';
+export type { FindMatchRange, FindQuery, FindQueryProviderProps } from './findContext';
 
-export { highlightText } from './highlightText';
+export { FindHighlight, highlightText } from './highlightText';
 
 export { rehypeFindHighlight } from './rehypeFindHighlight';

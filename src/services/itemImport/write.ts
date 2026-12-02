@@ -10,20 +10,27 @@
  * Citation-derived actions carry no item yet (`pending_resolution`): they are
  * resolved here, at the user's click, and fail with `already_in_library` if
  * the work is already there — nothing is adopted, so undo can never erase a
- * pre-existing item.
+ * pre-existing item. An external record among them is first prepared afresh
+ * by the backend (`importProposals`); if that fails, the import fails.
+ *
+ * Files a proposal names (`attachments`) are attached in order
+ * (`attachInOrder`) instead of running PDF discovery.
  *
  * Must run in the plugin realm (through `addon.libraryOperations`).
  */
 
+import { fallbackLookup, type FallbackLookup } from '@beaver/agent-core/types/itemImport';
 import type {
     ImportItemProposedData,
     ImportItemResultData,
     ImportItemSpec,
+    ResolvedItem,
     ZoteroItemJson,
 } from '@beaver/agent-core/types/itemImport';
 import { logger } from '@beaver/agent-core/platform/logger';
 import { cancelTasksForItem, generateTaskId, scheduleBackgroundTask } from '../../utils/backgroundTasks';
 import { libraryRefForLibraryID, resolveItemReference, resolveLibraryRef, resolveWriteTargetLibrary } from '../../utils/libraryIdentity';
+import { loadHiddenBrowserPage } from '../../utils/hiddenBrowser';
 import { createProvenanceNote } from '../../utils/noteProvenance';
 import { getPref } from '../../utils/prefs';
 import type { TimingAccumulator } from '../../utils/timing';
@@ -33,8 +40,14 @@ import { coordinateLibraryMutation } from '../libraryMutations';
 import { runCommittedTransaction } from '../committedTransaction';
 import { isPdfDocument } from '../../utils/attachmentFiles';
 import { WEB_CONTENT_ITEM_TYPES } from './duplicates';
+import { ImportItemError } from './errors';
 import { filterPdfAttachments, schedulePdfFetchTask } from './pdfFetch';
+import { scheduleAttachInOrderTask } from './attachInOrder';
+import { fetchImportProposal } from './importProposals';
+import type { PdfCandidate } from '@beaver/agent-core/types/agentActions/items';
 import { BEAVER_PROVENANCE_MARKER, stampBeaverProvenanceExtra } from './provenance';
+import { urlNamesPdf } from '@beaver/agent-core/identity/webPages';
+import { webPageId } from '@beaver/agent-core/citations/externalRecords';
 import { locateImportFile, type LocatedFile } from './recognizeFile';
 import { resolveImportItems } from './resolve';
 import { checkUrlAllowed, createGuardedBrowser, landedOnBlockedHost } from './resolveUrl';
@@ -54,19 +67,28 @@ export interface WriteImportOptions {
     timing?: TimingAccumulator;
 }
 
-/** A write failure with a stable code; `details` carries e.g. the existing item. */
-export class ImportItemError extends Error {
-    constructor(public readonly code: string, message: string, public readonly details?: Record<string, unknown>) {
-        super(message);
-        this.name = 'ImportItemError';
-    }
-}
+export { ImportItemError };
 
 const SNAPSHOT_BUDGET_MS = 60_000;
-const BEAVER_METADATA_LINE: Record<string, string> = {
-    model_metadata: 'Beaver Metadata: written by Beaver from the conversation',
-    fallback_metadata: 'Beaver Metadata: search-result metadata (identifier lookup failed)',
+const MODEL_METADATA_LINE = 'Beaver Metadata: written by Beaver from the conversation';
+/** A record with no identifier or URL to look up (e.g. a trial registration) is its own metadata. */
+const RECORD_METADATA_LINE = 'Beaver Metadata: search-result metadata';
+/** A PDF link the user gave, not identified: an item named after the file. */
+const FILE_NAME_METADATA_LINE = 'Beaver Metadata: named after the file';
+const FALLBACK_REASON: Record<FallbackLookup, string> = {
+    identifier: 'identifier lookup failed',
+    page: 'page could not be loaded',
+    pdf_download: 'PDF could not be downloaded',
+    pdf: 'PDF could not be identified',
 };
+
+/** The Extra line naming where unchecked metadata came from, or undefined for checked metadata. */
+function metadataSourceLine(method: string | undefined, lookup: FallbackLookup | null, fromLink: boolean): string | undefined {
+    if (method === 'model_metadata') return MODEL_METADATA_LINE;
+    if (method !== 'fallback_metadata') return undefined;
+    const line = fromLink ? FILE_NAME_METADATA_LINE : RECORD_METADATA_LINE;
+    return lookup ? `${line} (${FALLBACK_REASON[lookup]})` : line;
+}
 
 function track<T>(timing: TimingAccumulator | undefined, name: string, fn: () => Promise<T>): Promise<T> {
     return timing ? timing.track(name, fn) : fn();
@@ -229,6 +251,11 @@ async function cleanupFailedImport(item: Zotero.Item | null): Promise<void> {
     }
 }
 
+/** An error that carries the `failure_reason` reported for a failed snapshot. */
+function snapshotFailure(message: string, failureReason: string): Error {
+    return Object.assign(new Error(message), { failureReason });
+}
+
 /** Capture a snapshot of `url` as a child attachment, in the background. */
 function scheduleSnapshotTask(libraryId: number, itemKey: string, url: string, options: WriteImportOptions): void {
     const generation = Zotero.Beaver.account?.getGeneration();
@@ -247,10 +274,11 @@ function scheduleSnapshotTask(libraryId: number, itemKey: string, url: string, o
         let browser: any = null;
         let release: () => void = () => {};
         let blocked: () => boolean = () => false;
+        let failureReason = 'error';
         try {
             assertAccess();
             const allowed = await checkUrlAllowed(url);
-            if (!allowed.ok) throw new Error(allowed.message);
+            if (!allowed.ok) throw snapshotFailure(allowed.message, 'url_blocked');
             const modules = loadWebTranslationModules();
             if (!modules) throw new Error('Hidden browser unavailable');
             // Only loading is bounded: once the capture is saving, it settles on its own.
@@ -263,9 +291,19 @@ function scheduleSnapshotTask(libraryId: number, itemKey: string, url: string, o
                     return;
                 }
                 ({ browser, release, blocked } = guarded);
-                const loaded = await browser.load(url, { requireSuccessfulStatus: true });
-                if (!loaded) throw new Error('Page did not load');
-                if (blocked() || landedOnBlockedHost(browser)) throw new Error('The page reached a private-network address');
+                const blockedFailure = () => snapshotFailure('The page reached a private-network address', 'url_blocked');
+                // The guard cancels a blocked document, which surfaces as a failed load.
+                // `load` returns false when navigation fails and throws on an error status.
+                let loaded: boolean;
+                try {
+                    loaded = await loadHiddenBrowserPage(browser, url, { requireSuccessfulStatus: true });
+                } catch (error) {
+                    if (blocked()) throw blockedFailure();
+                    throw snapshotFailure(`Page did not load: ${(error as any)?.message ?? error}`, 'page_load_failed');
+                }
+                if (blocked()) throw blockedFailure();
+                if (!loaded) throw snapshotFailure('Page did not load', 'page_load_failed');
+                if (landedOnBlockedHost(browser)) throw blockedFailure();
             })(), SNAPSHOT_BUDGET_MS, 'Loading the page for its snapshot').catch((error) => {
                 abandoned = true;
                 throw error;
@@ -280,6 +318,7 @@ function scheduleSnapshotTask(libraryId: number, itemKey: string, url: string, o
                 }, { signal, assertCurrent: assertAccess });
             }
         } catch (error) {
+            failureReason = (error as any)?.failureReason ?? ((error as any)?.code === 'timeout' ? 'timeout' : 'error');
             if (looksLikeApiDrift(error)) markApiUnavailable('importFromDocument', error);
             logger(`itemImport/write: snapshot of ${url} for ${itemKey} failed: ${error}`, 1);
         } finally {
@@ -297,6 +336,7 @@ function scheduleSnapshotTask(libraryId: number, itemKey: string, url: string, o
                     attachmentKey: captured ? `${libraryId}-${captured.key}` : undefined,
                     accessMethod: captured ? 'snapshot' : undefined,
                     elapsedMs: Date.now() - startedAt,
+                    failureReason: captured ? undefined : failureReason,
                 });
             }
         }
@@ -326,10 +366,9 @@ function resultFor(
 }
 
 /** Extra with Beaver's provenance line and, for unchecked metadata, its source line. */
-function withProvenanceLines(extra: string, method: string | undefined): string {
+function withProvenanceLines(extra: string, sourceLine: string | undefined): string {
     const lines = extra ? [extra] : [];
     if (!extra.includes(BEAVER_PROVENANCE_MARKER)) lines.push(`${BEAVER_PROVENANCE_MARKER}: ${new Date().toISOString().slice(0, 10)}`);
-    const sourceLine = method ? BEAVER_METADATA_LINE[method] : undefined;
     if (sourceLine && !extra.includes(sourceLine)) lines.push(sourceLine);
     return lines.join('\n');
 }
@@ -339,10 +378,9 @@ function withProvenanceLines(extra: string, method: string | undefined): string 
  * them, and add the optional provenance note. Both are already in the first
  * save, so the stamp normally saves nothing.
  */
-async function finishItem(item: Zotero.Item, method: string | undefined, options: WriteImportOptions): Promise<void> {
+async function finishItem(item: Zotero.Item, sourceLine: string | undefined, options: WriteImportOptions): Promise<void> {
     if (item.isAttachment()) return;
     let needsSave = stampBeaverProvenanceExtra(item);
-    const sourceLine = method ? BEAVER_METADATA_LINE[method] : undefined;
     const extra = (item.getField('extra') as string) || '';
     if (sourceLine && !extra.includes(sourceLine)) {
         item.setField('extra', extra ? `${extra}\n${sourceLine}` : sourceLine);
@@ -358,6 +396,68 @@ async function finishItem(item: Zotero.Item, method: string | undefined, options
             (note) => runCommittedTransaction(() => note.save(), { timing: options.timing, label: 'import_item provenance note' }),
         );
     }
+}
+
+/**
+ * An external record without an approved item (a citation's Import, or a
+ * result row's): prepared by the backend when the user clicks.
+ */
+function isUnresolvedExternal(data: ImportItemProposedData): boolean {
+    return !data.item && data.source?.kind === 'external' && !!data.source.external_id;
+}
+
+/** A fresh proposal, written to the action's library, collections and tags. */
+function withActionTarget(fresh: ImportItemProposedData, action: ImportItemProposedData): ImportItemProposedData {
+    return {
+        ...fresh,
+        library_id: action.library_id,
+        library_ref: action.library_ref,
+        library_name: action.library_name,
+        collection_keys: action.collection_keys,
+        collection_ids: action.collection_ids,
+        tags: action.tags,
+    };
+}
+
+/**
+ * Whether an import came from a PDF link (a web page's, or one the user gave):
+ * resolution downloaded and identified the file (`pdfLinkImport`), or kept the
+ * search result after trying, or the backend named the link as the page's PDF
+ * (`access_method: "web"`). Its PDF is then fetched only under the
+ * private-network guard.
+ */
+function isPdfLinkImport(
+    plan: ImportItemProposedData,
+    method: string | undefined,
+    warnings: string[] | undefined,
+    candidates: PdfCandidate[] | undefined,
+): boolean {
+    const source = plan.source;
+    if (!webPageId(source?.external_id) && source?.kind !== 'url') return false;
+    const lookup = fallbackLookup(warnings);
+    return method === 'recognizer' || lookup === 'pdf' || lookup === 'pdf_download'
+        || (candidates ?? []).some((candidate) => candidate.access_method === 'web');
+}
+
+/** PDF links a translator returned, as download candidates. */
+function translatorPdfCandidates(attachments: ResolvedItem['attachment_urls']): PdfCandidate[] {
+    return (attachments ?? [])
+        .filter((attachment) => !attachment.snapshot && ((attachment.mime_type ?? '').toLowerCase() === 'application/pdf'
+            || /\.pdf($|[?#])/i.test(attachment.url)))
+        .map((attachment) => ({ url: attachment.url, access_method: 'translator' }));
+}
+
+/** Candidate lists joined in order, each URL once. */
+function mergePdfCandidates(...groups: Array<PdfCandidate[] | undefined>): PdfCandidate[] {
+    const seen = new Set<string>();
+    const merged: PdfCandidate[] = [];
+    for (const candidate of groups.flatMap((group) => group ?? [])) {
+        const key = candidate.url || candidate.page_url || '';
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        merged.push(candidate);
+    }
+    return merged;
 }
 
 /** Write one approved `import_item` action. */
@@ -390,12 +490,27 @@ export async function writeImportItem(data: ImportItemProposedData, options: Wri
 
     let json = data.item;
     let method = data.resolution?.method;
-    let snapshotUrl = data.snapshot_url;
-    if (!json && data.pending_resolution) {
-        const resolved = await track(options.timing, 'resolve_ms', () => resolvePending(data, libraryID, options.threadId));
+    let warnings = data.warnings;
+    // What the item's files come from: the approved proposal, or for an
+    // unresolved external record the proposal prepared at this click.
+    let plan: ImportItemProposedData = data;
+    if (!json && isUnresolvedExternal(data)) {
+        const fresh = await track(options.timing, 'proposal_ms', () =>
+            fetchImportProposal(data.source.external_id!, data.source.provider));
+        options.assertCurrent?.();
+        plan = withActionTarget(fresh, data);
+        json = plan.item;
+    }
+    let snapshotUrl = plan.snapshot_url;
+    let pdfCandidates = plan.pdf_candidates;
+    if (!json && plan.pending_resolution) {
+        const resolved = await track(options.timing, 'resolve_ms', () => resolvePending(plan, libraryID, options.threadId));
         json = resolved.item;
         method = resolved.method;
+        warnings = resolved.warnings;
         snapshotUrl = resolved.snapshot_url;
+        // Translator PDF links first, then the record's candidates.
+        pdfCandidates = mergePdfCandidates(translatorPdfCandidates(resolved.attachment_urls), plan.pdf_candidates);
     }
 
     options.assertCurrent?.();
@@ -413,11 +528,21 @@ export async function writeImportItem(data: ImportItemProposedData, options: Wri
     // Provenance goes into the first save: other plugins that react to new items
     // (title linters, arXiv helpers) may re-save the item from their own copy,
     // which would drop a stamp added in a second save.
-    toSave.extra = withProvenanceLines(typeof json.extra === 'string' ? json.extra : '', method);
+    const source = plan.source;
+    // The resolution's own warning names what failed; older proposals carry none.
+    const lookupUrl = plan.pending_resolution?.url || source?.url;
+    const lookup: FallbackLookup | null = fallbackLookup(warnings)
+        ?? (plan.pending_resolution?.identifier || source?.identifier || source?.kind === 'identifier'
+            ? 'identifier'
+            : lookupUrl || source?.kind === 'url'
+                ? (lookupUrl && urlNamesPdf(lookupUrl) ? 'pdf' : 'page')
+                : null);
+    const sourceLine = metadataSourceLine(method, lookup, source?.kind === 'url');
+    toSave.extra = withProvenanceLines(typeof json.extra === 'string' ? json.extra : '', sourceLine);
 
     const item = await track(options.timing, 'save_ms', () => saveItemJson(toSave, libraryID, collectionIDs, data.tags, options.timing));
     try {
-        await finishItem(item, method, options);
+        await finishItem(item, sourceLine, options);
 
         let fileAttachment: Zotero.Item | null = null;
         if (file) fileAttachment = await track(options.timing, 'attach_file_ms', () => attachFile(item, file!));
@@ -429,6 +554,20 @@ export async function writeImportItem(data: ImportItemProposedData, options: Wri
         }
         if (pdfs.length) return resultFor(item, collections, 'available', pdfs[0]);
 
+        const filesEditable = (Zotero.Libraries.get(libraryID) as any)?.filesEditable !== false;
+        // Files the record names are attached exactly, in order; PDF discovery
+        // runs only for records that name none.
+        const recordFiles = Array.isArray(plan.attachments) ? plan.attachments : null;
+        if (recordFiles?.length && filesEditable) {
+            scheduleAttachInOrderTask(libraryID, item.key, recordFiles, {
+                actionId: options.actionId,
+                runId: options.runId,
+                threadId: options.threadId ?? undefined,
+                onAttachmentResolved: options.onAttachmentResolved,
+            });
+            return resultFor(item, collections, 'pending');
+        }
+
         // Web content gets a snapshot, following Zotero's own "Take automatic snapshots" setting.
         const snapshotEnabled = !!snapshotUrl && Zotero.Prefs.get('automaticSnapshots') !== false
             && isApiAvailable('importFromDocument') && isApiAvailable('remoteTranslate');
@@ -436,16 +575,26 @@ export async function writeImportItem(data: ImportItemProposedData, options: Wri
             scheduleSnapshotTask(libraryID, item.key, snapshotUrl!, options);
             return resultFor(item, collections, 'pending');
         }
-        const filesEditable = (Zotero.Libraries.get(libraryID) as any)?.filesEditable !== false;
+        if (recordFiles) return resultFor(item, collections, 'none');
+        // A PDF-link import fetches only under the guard, and always tries its
+        // own link (the backend can filter it out as a candidate).
+        const guardedOnly = isPdfLinkImport(plan, method, warnings, pdfCandidates);
+        const link = plan.pending_resolution?.url || plan.source?.url;
+        const candidates = guardedOnly && link
+            // First, so a page_url entry for the same address cannot replace it in the merge.
+            ? mergePdfCandidates([{ url: link, access_method: 'web' }], pdfCandidates)
+            : pdfCandidates;
         // Zotero's own resolvers work from a DOI or URL; with neither and no
         // candidates there is nowhere to look.
-        const hasPdfSource = (data.pdf_candidates?.length ?? 0) > 0
+        const hasPdfSource = (candidates?.length ?? 0) > 0
             || (typeof json.DOI === 'string' && !!json.DOI.trim())
             || (typeof json.url === 'string' && !!json.url.trim())
             || /(^|\n)\s*DOI:/i.test(typeof json.extra === 'string' ? json.extra : '');
         if (!WEB_CONTENT_ITEM_TYPES.has(json.itemType) && filesEditable && hasPdfSource) {
             schedulePdfFetchTask(libraryID, item.key, {
-                pdfCandidates: data.pdf_candidates,
+                pdfCandidates: candidates,
+                guardedOnly,
+                oaStatus: plan.oa_status,
                 actionId: options.actionId,
                 runId: options.runId,
                 threadId: options.threadId ?? undefined,

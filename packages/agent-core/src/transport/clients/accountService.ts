@@ -82,6 +82,10 @@ interface PortalSessionResponse {
     portal_url: string;
 }
 
+interface PaymentRecoverySessionResponse {
+    url: string;
+}
+
 interface UpgradeSessionRequest {
     target_sku: string;
     return_url: string;
@@ -263,6 +267,16 @@ export class AccountService extends ApiService {
     }
 
     /**
+     * Where to fix a failed subscription payment: the open invoice's payment
+     * page, or the Customer Portal when no invoice is open.
+     */
+    async createPaymentRecoverySession(returnUrl: string): Promise<PaymentRecoverySessionResponse> {
+        return this.post<PaymentRecoverySessionResponse>('/api/v1/billing/create-payment-recovery-session', {
+            return_url: returnUrl
+        } as PortalSessionRequest);
+    }
+
+    /**
      * Creates a Stripe Customer Portal deep link for upgrading an existing subscription.
      */
     async createUpgradeSession(targetSku: string, returnUrl: string): Promise<UpgradeSessionResponse> {
@@ -287,10 +301,11 @@ export class AccountService extends ApiService {
 
     /**
      * Idempotently stamps `first_run_completed_at` on the user's profile.
-     * Called when a Free user clicks a first-run suggestion card or "Skip"
-     * on the FirstRunPage. Backend treats already-stamped as a no-op.
+     * Called when a Free user starts something or skips on a first-run
+     * page. Backend treats already-stamped as a no-op.
      *
-     * @param completionKind 'skip' or a CardKind value
+     * @param completionKind what the user chose, e.g. `where_to_start_tidy_up`
+     *     or `feature_credits_skip`
      */
     async completeFirstRun(completionKind?: string): Promise<{ message: string }> {
         return this.post<{ message: string }>('/api/v1/account/first-run/complete', {

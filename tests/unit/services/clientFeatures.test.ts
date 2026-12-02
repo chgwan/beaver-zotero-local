@@ -1,10 +1,15 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { version as CURRENT_VERSION } from '../../../package.json';
 import {
     CLIENT_FEATURES,
     ZOTERO_PLUGIN_CLIENT_TYPE,
     ZOTERO_PLUGIN_FEATURES,
 } from '@beaver/agent-core/protocol/agentProtocol';
+import { resolveClientIdentity } from '@beaver/agent-core/transport/clientIdentity';
+
+vi.mock('../../../src/services/zoteroInstanceWire', () => ({
+    buildZoteroInstanceWire: () => ({ local_user_key: 'test', index_scope_refs: [] }),
+}));
 
 // Guards the client-feature handshake (Lane C).
 type Op = 'gt' | 'gte';
@@ -54,9 +59,9 @@ const VERSION_GATES: { feature: string; minVersion: string; op: Op }[] = [
 // event a client only answers if it has the handler: a build that predates it
 // drops the unknown event silently, so the backend refuses the op up front
 // rather than letting the caller wait out the request timeout.
-// list_items_special_collections, list_collections_recursive,
-// list_tags_name_query and list_tags_types are declaration-only for the same
-// reason as list_items_include_children: they
+// list_items_nested_children, list_items_special_collections,
+// list_collections_recursive, list_tags_name_query and list_tags_types are
+// declaration-only for the same reason as list_items_include_children: they
 // gate request fields a client only honors if its handler implements them, and
 // a build that predates them drops the field and answers a narrower question
 // without saying so.
@@ -106,6 +111,27 @@ const VERSION_GATES: { feature: string; minVersion: string; op: Op }[] = [
 // run_reattach is declaration-only because it commits the client to answering a
 // re-sent request or prompt id from memory after a reattach: a build that
 // predates it would run a re-sent action a second time.
+// undelivered_action_ack is declaration-only because it makes the backend store
+// actions as unconfirmed before executing them: a build that predates it never
+// completes those records and would offer to retry a change already made.
+// parked_runs is declaration-only because a run then parks on an unanswered
+// card instead of giving up on it: a build that predates it never shows the
+// stored cards again and leaves the run's calls open.
+// external_records is declaration-only because it gates record shapes (details,
+// search headers, combined snapshots) and import behavior (click-time
+// proposals, fill-only rules, ordered attachments) a build must implement; the
+// PubMed and trial capabilities are offered only to declaring clients.
+// web_pages is declaration-only because a build that predates it cannot open
+// `web-` links or citations, so web search is offered only to declaring clients.
+// tables is declaration-only because the client serves the table data and runs
+// fills itself; the backend never infers it from a version.
+// table_fill_trial is declaration-only because an older card never shows the
+// trial and an older provider refuses `fill_plan` with `limit`.
+// background_jobs is declaration-only because it commits the client to answering
+// `job_wait_request`, storing parked fill results and resuming without
+// answers.
+// stop_closes_parked_run is declaration-only because an older client keeps the
+// parked cards of a resume stopped before it ran, and would answer a closed run.
 const DECLARATION_ONLY_FEATURES = [
     'external_files',
     'pdf_candidates',
@@ -113,6 +139,7 @@ const DECLARATION_ONLY_FEATURES = [
     'portable_ids',
     'collection_ids',
     'list_items_include_children',
+    'list_items_nested_children',
     'list_items_special_collections',
     'create_note_tags_collections',
     'edit_note_batch',
@@ -136,6 +163,14 @@ const DECLARATION_ONLY_FEATURES = [
     'item_import_v2',
     'book_chapters',
     'run_reattach',
+    'undelivered_action_ack',
+    'parked_runs',
+    'external_records',
+    'web_pages',
+    'tables',
+    'background_jobs',
+    'table_fill_trial',
+    'stop_closes_parked_run',
 ];
 
 // The full backend feature vocabulary (ALL_FEATURES in version_gates.py): every
@@ -192,12 +227,8 @@ function featuresFromVersion(version: string): string[] {
     }).map(({ feature }) => feature);
 }
 
-// The plugin version drives the derivation, so the contract is checked against
-// whatever this build actually is.
-
-// Expected declared set for the current production build: everything the
-// backend grants a client of this version, plus the declaration-only features
-// this plugin always ships.
+// Expected production features for this plugin version, based on the version
+// gates and declaration-only features mirrored in this file.
 const EXPECTED_DECLARED_FEATURES = [
     ...featuresFromVersion(CURRENT_VERSION),
     ...DECLARATION_ONLY_FEATURES,
@@ -216,10 +247,17 @@ describe('client feature declaration (Lane C)', () => {
         expect(new Set(ZOTERO_PLUGIN_FEATURES).size).toBe(ZOTERO_PLUGIN_FEATURES.length);
     });
 
-    it('declares exactly the features the backend grants this plugin version', () => {
-        // Derived from the version-gate table — not a frozen mirror — so a new
-        // backend gate that this version crosses forces a CLIENT_FEATURES update.
-        expect(ZOTERO_PLUGIN_FEATURES.slice().sort()).toEqual(EXPECTED_DECLARED_FEATURES);
+    it('advertises the full feature set in the production handshake', async ({ onTestFinished }) => {
+        onTestFinished(() => {
+            vi.unstubAllEnvs();
+        });
+        vi.stubEnv('NODE_ENV', 'production');
+        vi.stubEnv('BUILD_ENV', '');
+
+        const { registerZoteroClientIdentity } = await import('../../../src/services/zoteroClientIdentity');
+        registerZoteroClientIdentity();
+
+        expect(resolveClientIdentity().clientFeatures.slice().sort()).toEqual(EXPECTED_DECLARED_FEATURES);
     });
 
     it('declares citation_v2 so streaming run_complete events serialize as v2', () => {

@@ -32,10 +32,8 @@ vi.mock('../../../react/atoms/threads', () => ({
     currentThreadIdAtom: atom<string | null>(null),
     currentThreadNameAtom: atom<string | null>(null),
 }));
-vi.mock('@beaver/agent-core/run-state/atoms', () => ({
-    activeRunAtom: atom<any>(null),
-    threadRunsAtom: atom<any[]>([]),
-    wsReconnectingAtom: atom<any>(null),
+vi.mock('@beaver/agent-core/run-state/atoms', async (importOriginal) => ({
+    ...(await importOriginal<object>()),
 }));
 vi.mock('../../../react/utils/streamingPartQueue', () => ({
     flushPendingPartEvents: vi.fn(),
@@ -48,7 +46,8 @@ vi.mock('../../../react/atoms/agentRunAtoms', () => ({
     sendApprovalResponseAtom: atom(null, mocks.sendApprovalResponse),
     sendCreditConfirmationResponseAtom: atom(null, mocks.sendCreditConfirmationResponse),
 }));
-vi.mock('@beaver/agent-core/run-state/pendingCreditConfirmations', () => ({
+vi.mock('@beaver/agent-core/run-state/pendingCreditConfirmations', async (importOriginal) => ({
+    ...(await importOriginal<object>()),
     pendingCreditConfirmationsAtom: atom(new Map()),
 }));
 vi.mock('../../../react/agents/agentActions', () => ({
@@ -56,7 +55,8 @@ vi.mock('../../../react/agents/agentActions', () => ({
     threadAgentActionsAtom: atom<any[]>([]),
     undoAgentActionAtom: atom(null, mocks.undoAgentAction),
 }));
-vi.mock('@beaver/agent-core/run-state/pendingQuestions', () => ({
+vi.mock('@beaver/agent-core/run-state/pendingQuestions', async (importOriginal) => ({
+    ...(await importOriginal<object>()),
     pendingQuestionsAtom: atom(new Map()),
 }));
 vi.mock('../../../react/atoms/messageComposition', () => ({

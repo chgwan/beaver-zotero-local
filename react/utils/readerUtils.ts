@@ -4,6 +4,7 @@ import { TextSelection } from '@beaver/agent-core/types/attachments/apiTypes';
 import { logger } from '@beaver/agent-core/platform/logger';
 import { ZoteroReader } from './annotationUtils';
 import { waitForPDFDocument } from './pdfUtils';
+import type { CitationReaderTarget } from '@beaver/agent-ui/host/types';
 
 
 /**
@@ -32,6 +33,16 @@ async function getCurrentReaderAndWaitForView(window?: Window, waitForPDF: boole
 
     await waitForReaderView(reader, waitForPDF);
     return reader;
+}
+
+/**
+ * `openReader` options for a reader target. `window` opens the item in a
+ * separate reader window, or brings up the one already showing it, and never
+ * selects a tab: `allowDuplicate` keeps Zotero from selecting an unloaded tab
+ * of the item instead.
+ */
+function readerTargetOptions(target: CitationReaderTarget = 'tab'): Record<string, boolean> {
+    return target === 'window' ? { openInWindow: true, allowDuplicate: true } : {};
 }
 
 async function delay(ms: number): Promise<void> {
@@ -272,30 +283,6 @@ function getSelectedTextAsTextSelection(reader: any): TextSelection | null {
 }
 
 /**
- * Retrieves the item of the current reader.
- * 
- * @returns The item.
- */
-function getCurrentItem(reader: any): Zotero.Item {
-    return Zotero.Items.get(reader.itemID);
-}
-
-/**
- * Retrieves the item of the current reader.
- * 
- * @returns The item.
- */
-async function getCurrentReaderItemAsync(win?: Window): Promise<Zotero.Item | null> {
-    win = win || getContextWindow();
-    const selectedTabType = win.Zotero_Tabs.selectedType;
-    if (selectedTabType !== 'reader') return null;
-    const reader = getCurrentReader(win);
-    if (!reader || !reader.itemID) return null;
-    return await Zotero.Items.getAsync(reader.itemID);
-}
-
-
-/**
  * Context for the reader.
  */
 export type ReaderContext = {
@@ -401,7 +388,6 @@ async function ensureReaderInitialized(reader: ZoteroReader, waitForView: boolea
 }
 
 export {
-    getCurrentReaderItemAsync,
     getCurrentReader,
     getCurrentReaderAndWaitForView,
     waitForReaderForItem,
@@ -411,10 +397,10 @@ export {
     navigateToPage,
     getSelectedText,
     ensureReaderInitialized,
-    getCurrentItem,
     addSelectionChangeListener,
     getSelectedTextAsTextSelection,
     navigateToPageInCurrentReader,
     navigateToAnnotation,
-    isItemActiveTab
+    isItemActiveTab,
+    readerTargetOptions,
 };

@@ -27,10 +27,13 @@ import {
 } from '@beaver/agent-core/types/actions';
 import { ALL_BUILTIN_ACTIONS } from '../../react/types/builtinActions';
 import { getPref } from '../utils/prefs';
-import { isCollectionTargetViewType } from '../utils/zoteroSelection';
+import { getSelectedCollection, getSelectedLibraryId, isCollectionTargetViewType } from '../utils/zoteroSelection';
 import { openPreferencesWindow } from '../ui/openPreferencesWindow';
 import { agentItemFilter, isAgentSupportedItem } from '../utils/agentItemSupport';
 import { exportNoteWithProgress, NOTE_EXPORT_FORMATS } from './noteExportCommand';
+import { canCreateTableIn, createAndOpenTable, newTableScope, newTableTitle } from './newTableCommand';
+import type { LibraryScope } from '@beaver/agent-core/layouts/table';
+import { detachAllTableOpenLabels } from './tableOpenMenuLabel';
 import config from '../../package.json';
 
 // ---------------------------------------------------------------------------
@@ -154,15 +157,20 @@ function hasEligibleItems(action: Action, c: SelectionComposition): boolean {
 const ITEM_MENU_ID = 'beaver-item-context-menu';
 const COLLECTION_MENU_ID = 'beaver-collection-context-menu';
 const NOTE_EXPORT_MENU_ID = 'beaver-note-export-menu';
+const NEW_TABLE_FILE_MENU_ID = 'beaver-new-table-file-menu';
+const NEW_TABLE_COLLECTION_MENU_ID = 'beaver-new-table-collection-menu';
+// Menu icons. Only for menus where Zotero shows icons on its own entries (the
+// item and collection context menus); MenuManager renders them the same way,
+// so they appear exactly where Zotero's own icons do on each platform.
+const TABLE_ICON = `chrome://${config.config.addonRef}/content/icons/table.svg`;
+const ACTIONS_ICON = `chrome://${config.config.addonRef}/content/icons/beaver-actions.svg`;
 const PLUGIN_ID = config.config.addonID;
 
 // Store the namespaced keys returned by MenuManager.registerMenu().
 // MenuManager internally namespaces the menuID with the pluginID
 // (e.g. "beaver@jlegewie.com-beaver-item-context-menu") and
 // unregisterMenu() requires that namespaced key, not the raw menuID.
-let registeredItemKey: string | null = null;
-let registeredCollectionKey: string | null = null;
-let registeredNoteExportKey: string | null = null;
+let registeredKeys: string[] = [];
 let prefObserverSymbol: symbol | null = null;
 
 // ---------------------------------------------------------------------------
@@ -245,10 +253,10 @@ export function initContextMenus(): void {
 export function cleanupContextMenus(): void {
     stopPrefObserver();
 
-    // MenuManager's auto-cleanup doesn't seem remove DOM (selector mismatch).
-    // We unregister from cache and manually remove stale DOM elements.
+    // Unregistering leaves the entries' DOM behind; remove it ourselves.
     unregisterMenus();
     removeStaleMenuDOM();
+    detachAllTableOpenLabels();
 }
 
 // ---------------------------------------------------------------------------
@@ -286,18 +294,10 @@ function unregisterMenus(): void {
     const MenuManager = (Zotero as any).MenuManager;
     if (!MenuManager) return;
 
-    if (registeredItemKey) {
-        try { MenuManager.unregisterMenu(registeredItemKey); } catch (_e) { /* ignore */ }
-        registeredItemKey = null;
+    for (const key of registeredKeys) {
+        try { MenuManager.unregisterMenu(key); } catch (_e) { /* ignore */ }
     }
-    if (registeredCollectionKey) {
-        try { MenuManager.unregisterMenu(registeredCollectionKey); } catch (_e) { /* ignore */ }
-        registeredCollectionKey = null;
-    }
-    if (registeredNoteExportKey) {
-        try { MenuManager.unregisterMenu(registeredNoteExportKey); } catch (_e) { /* ignore */ }
-        registeredNoteExportKey = null;
-    }
+    registeredKeys = [];
 }
 
 function registerMenus(): void {
@@ -322,6 +322,7 @@ function registerMenus(): void {
         menus: [{
             menuType: 'submenu' as const,
             l10nID: 'beaver-context-menu-submenu',
+            icon: ACTIONS_ICON,
             onShowing: safeOnShowing('item-submenu', (_event: any, context: any) => {
                 const { items, setVisible } = context;
 
@@ -351,7 +352,7 @@ function registerMenus(): void {
             menus: buildItemMenuItems(itemActions),
         }],
     });
-    if (itemKey) registeredItemKey = itemKey;
+    if (itemKey) registeredKeys.push(itemKey);
 
     // --- Collection context menu ---
     const collectionActions = actions.filter(a => a.targets.includes('collection'));
@@ -363,6 +364,7 @@ function registerMenus(): void {
         menus: [{
             menuType: 'submenu' as const,
             l10nID: 'beaver-context-menu-submenu',
+            icon: ACTIONS_ICON,
             onShowing: safeOnShowing('collection-submenu', (_event: any, context: any) => {
                 const { setVisible } = context;
                 setVisible(collectionTargetRows(context).length > 0);
@@ -370,7 +372,7 @@ function registerMenus(): void {
             menus: buildCollectionMenuItems(collectionActions),
         }],
     });
-    if (collectionKey) registeredCollectionKey = collectionKey;
+    if (collectionKey) registeredKeys.push(collectionKey);
 
     // --- Note export (any note, whoever wrote it) ---
     const noteExportKey = MenuManager.registerMenu({
@@ -395,9 +397,108 @@ function registerMenus(): void {
             })),
         }],
     });
-    if (noteExportKey) registeredNoteExportKey = noteExportKey;
+    if (noteExportKey) registeredKeys.push(noteExportKey);
+
+    // --- File ▸ New Beaver Table, below New Note. An empty table, filed
+    // like a new note in the selected library and collection ---
+    const fileKey = MenuManager.registerMenu({
+        menuID: NEW_TABLE_FILE_MENU_ID,
+        pluginID: PLUGIN_ID,
+        target: 'main/menubar/file',
+        menus: [{
+            menuType: 'menuitem' as const,
+            l10nID: 'beaver-new-table',
+            onShowing: safeOnShowing('new-table', (_event: any, context: any) => {
+                placeAfter(context?.menuElem, '#menu_noteAdd');
+                // Like New Note, a library-tab command.
+                context.setVisible(context?.tabType === 'library');
+                const libraryID = getSelectedLibraryId(paneOf(context));
+                context.setEnabled(libraryID !== null && canCreateTableIn(libraryID));
+            }),
+            onCommand: (_event: any, context: any) => {
+                const pane = paneOf(context);
+                const win = context?.menuElem?.ownerDocument?.defaultView;
+                const libraryID = getSelectedLibraryId(pane);
+                if (!win || libraryID === null) return;
+                const collection = getSelectedCollection(pane);
+                void createAndOpenTable(win, {
+                    libraryID,
+                    ...(collection ? { collectionID: collection.id } : {}),
+                    scopes: [],
+                    title: 'New table',
+                });
+            },
+        }],
+    });
+    if (fileKey) registeredKeys.push(fileKey);
+
+    // --- Collection menu ▸ Create Beaver Table, below Generate Report.
+    // Rows come from the selected collections and saved searches ---
+    const collectionTableKey = MenuManager.registerMenu({
+        menuID: NEW_TABLE_COLLECTION_MENU_ID,
+        pluginID: PLUGIN_ID,
+        target: 'main/library/collection',
+        menus: [newTableFromSelectionItem()],
+    });
+    if (collectionTableKey) registeredKeys.push(collectionTableKey);
 
     ztoolkit.log(`zoteroContextMenu: Registered menus (${itemActions.length} item actions, ${collectionActions.length} collection actions)`);
+}
+
+/**
+ * Zotero's last fixed entry in the library pane's collection menu.
+ *
+ * Zotero identifies that menu's entries by position: each time it opens,
+ * `buildCollectionContextMenu` gives the menu's n-th child the id of its n-th
+ * option, and a click runs the option whose id the clicked entry carries. A
+ * plugin item anywhere among Zotero's entries takes over the id of the entry
+ * it displaces; after Generate Report, it would become Empty Trash and empty
+ * the trash when clicked. Only after this last entry is a plugin item outside
+ * that numbering. The entries between Generate Report and this one (Empty
+ * Trash, Remove Library) never show for a collection or saved search, so the
+ * table item still appears right below Generate Report.
+ */
+const COLLECTION_MENU_LAST_ZOTERO_ENTRY = '.zotero-menuitem-removeLibrary';
+
+/**
+ * Moves a plugin menu item to just after one of Zotero's own entries.
+ * MenuManager appends plugin items to the end of a menu (below the plugin
+ * separator) every time it opens and then runs onShowing, so onShowing calls
+ * this on each opening. Without the anchor (a menu MenuManager folded into its
+ * overflow submenu, or a Zotero version without that entry) the item stays put.
+ *
+ * Never anchor among the entries of a menu Zotero numbers by position (the
+ * library pane's collection and item menus); see
+ * `COLLECTION_MENU_LAST_ZOTERO_ENTRY`.
+ */
+function placeAfter(menuElem: Element | null | undefined, anchorSelector: string): void {
+    try {
+        const anchor = menuElem?.parentElement?.querySelector(`:scope > ${anchorSelector}`);
+        if (menuElem && anchor && anchor !== menuElem && anchor.nextElementSibling !== menuElem) {
+            anchor.after(menuElem);
+        }
+    } catch { /* placement is cosmetic */ }
+}
+
+/** The library pane of the window a menu opened in. */
+function paneOf(context: any): any {
+    return context?.menuElem?.ownerDocument?.defaultView?.ZoteroPane ?? null;
+}
+
+/**
+ * The collections and saved searches a collection-menu "Create Beaver Table"
+ * starts from: every selected row, all of them collections or saved searches
+ * in one library. Null for any other selection.
+ */
+function newTableSelection(context: any): { libraryID: number; scopes: LibraryScope[]; collectionID?: number } | null {
+    const rows = readCollectionTreeRows(context);
+    const found = rows.map(newTableScope);
+    if (!found.length || found.some((entry) => !entry)) return null;
+    const libraryID = found[0]!.libraryID;
+    if (found.some((entry) => entry!.libraryID !== libraryID)) return null;
+    // A table from one collection is filed in it.
+    const single = rows.length === 1 && rows[0].isCollection?.() ? rows[0].ref : null;
+    return { libraryID, scopes: found.map((entry) => entry!.scope), ...(single ? { collectionID: single.id } : {}) };
 }
 
 /** The selected note when the selection is exactly one note. */
@@ -495,6 +596,27 @@ function buildCollectionMenuItems(collectionActions: Action[]): any[] {
     return items;
 }
 
+/** "Create Beaver Table", shown for collections and saved searches below Generate Report. */
+function newTableFromSelectionItem(): any {
+    return {
+        menuType: 'menuitem' as const,
+        l10nID: 'beaver-create-table',
+        icon: TABLE_ICON,
+        onShowing: safeOnShowing('create-table', (_event: any, context: any) => {
+            placeAfter(context?.menuElem, COLLECTION_MENU_LAST_ZOTERO_ENTRY);
+            const selection = newTableSelection(context);
+            context.setVisible(!!selection);
+            if (selection) context.setEnabled(canCreateTableIn(selection.libraryID));
+        }),
+        onCommand: (event: any, context: any) => {
+            const selection = newTableSelection(context);
+            const win = event?.target?.ownerDocument?.defaultView ?? context?.menuElem?.ownerDocument?.defaultView;
+            if (!selection || !win) return;
+            void createAndOpenTable(win, { ...selection, title: newTableTitle(selection.scopes) });
+        },
+    };
+}
+
 // ---------------------------------------------------------------------------
 // Action visibility (onShowing filters)
 // ---------------------------------------------------------------------------
@@ -588,32 +710,48 @@ async function dispatchAction(action: Action, context: any, menu: 'item' | 'coll
 }
 
 // ---------------------------------------------------------------------------
-// DOM cleanup (workaround for Zotero MenuManager _key vs mainKey mismatch)
+// DOM cleanup
 // ---------------------------------------------------------------------------
 
 const CUSTOM_MENU_CLASS = 'zotero-custom-menu-item';
 
+/** The l10n id prefix every entry Beaver registers with MenuManager uses. */
+const BEAVER_MENU_L10N_PREFIX = 'beaver-';
+
+/**
+ * Whether `el`, an element with the MenuManager entry class, is an entry
+ * Beaver registered, in this session or an earlier one. Zotero 9+ marks each
+ * entry with the class `<pluginID>-<menuID>` (CSS-escaped) of its
+ * registration; Zotero 8 marks it only with a random key, so every Beaver
+ * entry also carries an l10n id that starts with `beaver-`. Other plugins'
+ * entries match neither.
+ */
+function isBeaverMenuElement(el: Element): boolean {
+    const registrationPrefix = `${PLUGIN_ID}-`;
+    const classes = (el.getAttribute('class') ?? '').split(/\s+/);
+    if (classes.some((name) => name.replace(/\\/g, '').startsWith(registrationPrefix))) return true;
+    return (el.getAttribute('data-l10n-id') ?? '').startsWith(BEAVER_MENU_L10N_PREFIX);
+}
+
+/**
+ * Removes every Beaver MenuManager entry from the main windows' menus.
+ * `unregisterMenu` leaves an entry's DOM in place (Zotero removes it only
+ * when it unregisters a whole plugin, by which time Beaver has unregistered
+ * its menus itself). Runs at startup too, for entries an earlier version
+ * left behind. A leftover entry that onShowing had moved among Zotero's own
+ * collection-menu entries would take over one of their ids at the next
+ * opening (see `COLLECTION_MENU_LAST_ZOTERO_ENTRY`).
+ */
 function removeStaleMenuDOM(): void {
-    // Scoped to Beaver's own l10n IDs so we never wipe other plugins' menu
-    // items (they share CUSTOM_MENU_CLASS via Zotero's MenuManager).
     try {
         for (const win of Zotero.getMainWindows()) {
             if (!win?.document || win.closed) continue;
-
-            const selector = ['beaver-context-menu-', 'beaver-note-export-']
-                .map((prefix) => `.${CUSTOM_MENU_CLASS}[data-l10n-id^="${prefix}"]`)
-                .join(', ');
-            for (const popupId of ['zotero-itemmenu', 'zotero-collectionmenu']) {
-                const popup = win.document.getElementById(popupId);
-                if (!popup) continue;
-                const stale = popup.querySelectorAll(selector);
-                if (stale.length > 0) {
-                    stale.forEach((el: Element) => el.remove());
-                }
+            for (const el of Array.from(win.document.querySelectorAll(`.${CUSTOM_MENU_CLASS}`)) as Element[]) {
+                if (isBeaverMenuElement(el)) el.remove();
             }
         }
     } catch (_e) {
-        // Best-effort — popup may not exist
+        // Best-effort: a window may be closing.
     }
 }
 

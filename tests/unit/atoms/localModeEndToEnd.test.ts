@@ -54,11 +54,13 @@ import {
 import { popupMessagesAtom } from '../../../react/atoms/ui';
 import { selectedModelAtom } from '../../../react/atoms/models';
 import { sessionAtom } from '../../../react/atoms/auth';
-import { threadAdmissionAtom, threadConflictAtom } from '../../../react/runtime/threadAdmission';
-import { threadPresenceAtom, viewedHistoryRevisionAtom } from '../../../react/runtime/threadProjection';
+import { threadAdmissionAtom, threadConflictAtom, viewedHistoryRevisionAtom } from '../../../src/services/agentRuns/threadAdmission';
+import { threadPresenceAtom } from '../../../react/runtime/threadProjection';
 import { initializeWindowRuntime } from '../../../react/runtime/windowRuntime';
-import { releaseWriter } from '../../../react/runtime/threadWriter';
+import { releaseWriter } from '../../../src/services/agentRuns/threadWriter';
+import { getRunSession } from '../../../src/services/agentRuns/runSession';
 import { ThreadPresence } from '../../../src/services/threads/threadPresence';
+import { chatStore } from '../../helpers/runSession';
 
 initializeWindowRuntime({ id: 'a', status: 'ready', hostWindow: {} } as any);
 setBackendAccessPolicy(() => false);
@@ -106,7 +108,7 @@ const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 let fetchMock: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
-    releaseWriter();
+    releaseWriter(getRunSession());
     clearClientShutDownLatch();
     const presence = new ThreadPresence();
     presence.reset(getCredentialGeneration());
@@ -118,15 +120,15 @@ beforeEach(() => {
         threads: { invalidateViews: vi.fn(), patchThread: vi.fn() },
     };
     presence.subscribe((snapshot) => store.set(threadPresenceAtom, snapshot));
-    store.set(threadAdmissionAtom, null);
-    store.set(threadConflictAtom, null);
+    chatStore().set(threadAdmissionAtom, null);
+    chatStore().set(threadConflictAtom, null);
     store.set(popupMessagesAtom, []);
-    store.set(currentThreadIdAtom, null);
-    store.set(viewedHistoryRevisionAtom, 0);
-    store.set(activeRunAtom, null);
-    store.set(threadRunsAtom, []);
-    store.set(isWSChatPendingAtom, false);
-    store.set(wsErrorAtom, null);
+    chatStore().set(currentThreadIdAtom, null);
+    chatStore().set(viewedHistoryRevisionAtom, 0);
+    chatStore().set(activeRunAtom, null);
+    chatStore().set(threadRunsAtom, []);
+    chatStore().set(isWSChatPendingAtom, false);
+    chatStore().set(wsErrorAtom, null);
     store.set(sessionAtom, null);
     store.set(selectedModelAtom, {
         id: 'custom-1',

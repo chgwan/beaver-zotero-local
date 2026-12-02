@@ -23,6 +23,22 @@ describe('importSourceBadge', () => {
         expect(importSourceBadge(data({ resolution: { method: 'model_metadata' } }))).toBeNull();
     });
 
+    it('says why a web page or PDF link kept the search result\'s metadata', () => {
+        const page = data({ source: { kind: 'external', input: 'web-MJNNMKH4ED', provider: 'exa' }, resolution: { method: 'fallback_metadata' } });
+        expect(importSourceBadge({ ...page, pending_resolution: { url: 'https://reuters.com/x' } })?.tooltip)
+            .toBe('The page could not be loaded; from the search result');
+        expect(importSourceBadge({ ...page, pending_resolution: { url: 'https://nber.org/w1.pdf' } })?.tooltip)
+            .toBe('The PDF could not be identified; from the search result');
+        expect(importSourceBadge({ ...page, warnings: ['page lookup failed (HTTP 401); using the search result\'s metadata'] })?.tooltip)
+            .toBe('The page could not be loaded; from the search result');
+        expect(importSourceBadge(data({ resolution: { method: 'fallback_metadata' } }))?.tooltip)
+            .toBe('Lookup failed; from the search result');
+        expect(importSourceBadge(data({
+            source: { kind: 'url', input: 'url:https://x.org/r.pdf', url: 'https://x.org/r.pdf' },
+            resolution: { method: 'fallback_metadata' },
+        }))?.tooltip).toBe('The PDF could not be identified; named after the file');
+    });
+
     it('flags fallback metadata as partial', () => {
         expect(importSourceBadge(data({ resolution: { method: 'fallback_metadata' } })))
             .toMatchObject({ label: 'Partial metadata', caution: true });
@@ -143,6 +159,28 @@ describe('importActionReference', () => {
             { W123: known },
         );
         expect(reference).toBe(known);
+    });
+
+    it('carries the PubMed id from the PMID field or an Extra line, and the trial fields', () => {
+        const fromField = importActionReference(data({
+            source: { kind: 'external', input: 'pmid:42', external_id: 'pmid:42', provider: 'pubmed' },
+            item: { itemType: 'journalArticle', title: 'T', PMID: '42' },
+        }), {});
+        expect(fromField).toMatchObject({ source: 'pubmed', identifiers: { pmid: '42' } });
+        const fromExtra = importActionReference(data({
+            source: { kind: 'external', input: 'pmid:42', external_id: 'pmid:42' },
+            item: { itemType: 'journalArticle', title: 'T', extra: 'PMID: 42' },
+        }), {});
+        expect(fromExtra).toMatchObject({ source: 'pubmed', identifiers: { pmid: '42' } });
+        const trial = importActionReference(data({
+            source: { kind: 'external', input: 'NCT03548935', external_id: 'NCT03548935' },
+            item: { itemType: 'report', title: 'T', reportNumber: 'NCT03548935', institution: 'clinicaltrials.gov' },
+        }), {});
+        expect(trial).toMatchObject({
+            source: 'clinicaltrials',
+            item_type: 'report',
+            zotero_fields: { reportNumber: 'NCT03548935', institution: 'clinicaltrials.gov' },
+        });
     });
 
     it('derives a reference from the resolved item when the mapping has no entry', () => {

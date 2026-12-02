@@ -1,9 +1,11 @@
 import React from 'react';
 import { useAtomValue } from 'jotai';
 import { externalReferenceMappingAtom } from '@beaver/agent-core/citations/externalReferences';
+import { externalWorkKeys, webPageId } from '@beaver/agent-core/citations/externalRecords';
+import type { ExternalReference } from '@beaver/agent-core/types/externalReferences';
 import { AgentRun } from '@beaver/agent-core/agents/types';
 import {
-    getAgentActionsByRunAtom,
+    agentActionsForRunsAtom,
     isItemCreatingAgentAction,
     isImportItemAgentAction,
     ItemCreatingAgentAction,
@@ -14,10 +16,34 @@ import ArtifactsList from './reviewChanges/ArtifactsList';
 import ChangesCard from './reviewChanges/ChangesCard';
 import { useArtifactRows, useChangesRows, useEditedNoteArtifacts } from './reviewChanges/useRunActionRows';
 import { useTableArtifactRows } from './reviewChanges/useTableArtifactRows';
+import { toolCallOrder } from './reviewChanges/runArtifacts';
 
 interface AgentActionsReviewProps {
     /** The one or more runs that make up a single answer. */
     runs: AgentRun[];
+}
+
+/** The external id an item-creating citation action imports. */
+function actionExternalId(action: ItemCreatingAgentAction): string | undefined {
+    return isImportItemAgentAction(action) ? action.proposed_data.source?.external_id : action.proposed_data.item?.source_id;
+}
+
+/**
+ * One import per work: a pending import of a web page that is a paper (its
+ * record names a DOI, arXiv id or PMID) is left out when the answer also cites
+ * that work's own record, as the sources list merges the two.
+ */
+export function withoutDuplicateWebPages(
+    actions: ItemCreatingAgentAction[],
+    references: Record<string, ExternalReference>,
+): ItemCreatingAgentAction[] {
+    const keysOf = (action: ItemCreatingAgentAction) => {
+        const id = actionExternalId(action);
+        return id ? externalWorkKeys(references[id]) : [];
+    };
+    const isWebPage = (action: ItemCreatingAgentAction) => !!webPageId(actionExternalId(action));
+    const works = new Set(actions.filter((action) => !isWebPage(action)).flatMap(keysOf));
+    return actions.filter((action) => !(isWebPage(action) && action.status === 'pending' && keysOf(action).some((key) => works.has(key))));
 }
 
 /**
@@ -32,12 +58,16 @@ interface AgentActionsReviewProps {
  * the changes card, to review or undo). Most answers show exactly one of them.
  */
 export const AgentActionsReview: React.FC<AgentActionsReviewProps> = ({ runs }) => {
-    const getAgentActionsByRun = useAtomValue(getAgentActionsByRunAtom);
     const referenceMapping = useAtomValue(externalReferenceMappingAtom);
     const runIds = React.useMemo(() => runs.map((run) => run.id), [runs]);
+    // Scoped to these runs: an action written elsewhere in the thread leaves
+    // this answer's review block alone.
+    const actionsByRun = useAtomValue(React.useMemo(() => agentActionsForRunsAtom(runIds), [runIds]));
     const changesRows = useChangesRows(runIds);
     const artifactRows = useArtifactRows(runIds);
-    const editedNotes = useEditedNoteArtifacts(runIds);
+    // The order the answer made its tool calls in, for the artifact cards.
+    const order = React.useMemo(() => toolCallOrder(runs), [runs]);
+    const editedNotes = useEditedNoteArtifacts(runIds, order);
     const tableRows = useTableArtifactRows(runs);
     const lastRun = runs[runs.length - 1];
 
@@ -50,16 +80,15 @@ export const AgentActionsReview: React.FC<AgentActionsReviewProps> = ({ runs }) 
             ? importActionReference(action.proposed_data, referenceMapping).citation_count ?? 0
             : action.proposed_data.item?.citation_count ?? 0
     ), [referenceMapping]);
-    const createItemActionsByRun = React.useMemo(() => runs.map((run) => ({
+    const createItemActionsByRun = React.useMemo(() => runs.map((run, index) => ({
         runId: run.id,
-        actions: (getAgentActionsByRun(
-            run.id,
+        actions: withoutDuplicateWebPages(actionsByRun[index].filter(
             (action) => isItemCreatingAgentAction(action) && action.toolcall_id === 'citations'
-        ) as ItemCreatingAgentAction[]).sort((a, b) => citationCount(b) - citationCount(a)),
+        ) as ItemCreatingAgentAction[], referenceMapping).sort((a, b) => citationCount(b) - citationCount(a)),
     })).filter(({ actions }) =>
         actions.length > 0 &&
         !actions.every((action) => action.status === 'rejected' || action.status === 'undone')
-    ), [getAgentActionsByRun, runs, citationCount]);
+    ), [actionsByRun, runs, citationCount, referenceMapping]);
 
     // Don't show during streaming
     if (!lastRun || lastRun.status === 'in_progress') {
@@ -89,7 +118,7 @@ export const AgentActionsReview: React.FC<AgentActionsReviewProps> = ({ runs }) 
         <div className="px-4 display-flex flex-col gap-2">
             {/* What the answer made comes first: it is the most likely thing to be
                 opened, and the answer above it has just finished describing it. */}
-            <ArtifactsList rows={artifactRows} tableRows={tableRows} editedNotes={editedNotes} />
+            <ArtifactsList rows={artifactRows} tableRows={tableRows} editedNotes={editedNotes} order={order} />
             {createItemActionsByRun.map(({ runId, actions }) => (
                 <CreateItemAgentActionDisplay
                     key={runId}

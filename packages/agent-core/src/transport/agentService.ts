@@ -11,7 +11,7 @@ import { credentials, getCredentialGeneration, assertCredentialGeneration } from
 import { getApiBaseUrl } from './config';
 import { assertBackendAccessAllowed } from './backendAccessPolicy';
 import { logger } from '../platform/logger';
-import { AgentRun } from '../agents/types';
+import { AgentRun, type ParkedCardAnswer } from '../agents/types';
 import type { AgentAction } from '../agents/agentActionTypes';
 import { toAgentAction } from '../agents/agentActionTypes';
 import { ApiService } from './apiService';
@@ -27,7 +27,14 @@ import {
     type AgentDataRequestContext,
     type RequestKeepalive,
 } from './agentDataDispatch';
-import { AgentRunRequest, ExtractSchemaVersionsWire, ZoteroInstanceWire } from '../protocol/agentProtocol';
+import {
+    AgentRunRequest,
+    ExtractSchemaVersionsWire,
+    ZoteroInstanceWire,
+    askUserQuestionResponse,
+    batchApprovalResponse,
+    deferredApprovalResponse,
+} from '../protocol/agentProtocol';
 import {
     WSEvent,
     WSErrorEvent,
@@ -47,7 +54,8 @@ import {
     ReattachFailureReason,
     isReattachRequest,
 } from '../protocol/agentProtocol';
-import { REATTACH_CLOSE_CODES, RunLink, RunReply, answeredPromptKey, promptKey } from './runLink';
+import { REATTACH_CLOSE_CODES, RunLink, RunReply, answeredPromptKey, executedAction, promptKey } from './runLink';
+import type { WSTableCardResponse } from '../protocol/tableCardProtocol';
 import { resolveBusyContext } from './busyContextProvider';
 import {
     isPreparedJsonMessage,
@@ -118,6 +126,17 @@ export async function getWSAuthToken(): Promise<string> {
 export const CONNECT_TIMEOUT_MS = 20_000;
 
 /**
+ * How long a socket opened to reattach a run may take to open. The run lives on
+ * an instance that is already up, so a socket still closed after this is stuck
+ * (sent into a dead network, or held back by the browser after earlier failures)
+ * and a fresh attempt recovers sooner than waiting out `CONNECT_TIMEOUT_MS`.
+ */
+export const REATTACH_OPEN_TIMEOUT_MS = 5_000;
+
+/** How long a reachability probe (see `probeReachable`) waits for an answer. */
+export const REACHABILITY_PROBE_TIMEOUT_MS = 3_000;
+
+/**
  * How long a new run waits for the cancel of a run stopped while it was
  * reconnecting to reach the server, before replacing it anyway.
  */
@@ -163,6 +182,24 @@ export const HEARTBEAT_TIMEOUT_CLOSE_CODE = 4000;
  * any lost connection, instead of ending it as a deliberate close.
  */
 const LEFT_RUN_CLOSE_CODE = HEARTBEAT_TIMEOUT_CLOSE_CODE;
+
+/** How long `parkRun` waits for the server to settle a parked run. */
+const PARK_SETTLE_WAIT_MS = 1500;
+
+/**
+ * How a `parkRun` ended: the run ended on the server (`ended`), the frame
+ * went out without an answer in time (`sent`), the server refused and the run
+ * was stopped (`refused`), or there was no live run to park (`unavailable`).
+ */
+export type ParkOutcome = 'ended' | 'sent' | 'refused' | 'unavailable';
+
+/** A run of this client that started waiting live for a job (`job_wait_request`). */
+export interface LiveJobWait {
+    runId: string;
+    threadId: string | null;
+    toolCallId: string;
+    jobId: string;
+}
 
 interface ConnectionAttemptState {
     stage: ConnectionFailureStage;
@@ -239,6 +276,14 @@ export class AgentService {
     private actionExecutionQueue: Promise<void> = Promise.resolve();
     /** Monotonic counter incremented on close to invalidate stale queued messages */
     private connectionId: number = 0;
+    /** Resolves the `parkRun` waiting on the server's answer, if one is. */
+    private pendingPark: ((outcome: ParkOutcome) => void) | null = null;
+    /**
+     * Resolves a `cancel({ closeOnEnd })` waiting for the backend to end the
+     * stopped run: once its `error` or `done` frame has been handled, or the
+     * connection is gone.
+     */
+    private cancelEndWait: (() => void) | null = null;
     /** Whether the connected backend understands `request_received` acks (from the ready event) */
     private serverSupportsRequestAcks: boolean = false;
     /** Whether the connected backend understands `request_keepalive` messages (from the ready event) */
@@ -278,6 +323,7 @@ export class AgentService {
      * hung handler cannot keep sending keepalives on a replacement socket.
      */
     private pendingKeepalives: Map<string, RequestKeepalive> = new Map();
+    private jobWaitListeners = new Set<(wait: LiveJobWait) => void>();
     private activeKeepalives: Set<RequestKeepalive> = new Set();
     /**
      * Map of backend data-request event -> handler. Injectable so a non-Zotero
@@ -329,6 +375,8 @@ export class AgentService {
         this.ws = null;
         this.callbacks = null;
         this.connectionId++;
+        // Nothing more arrives for a stopped run on this socket.
+        this.settleCancelEndWait();
         if (!options.keepRunQueues) {
             this.messageQueue = Promise.resolve();
             this.actionExecutionQueue = Promise.resolve();
@@ -383,6 +431,34 @@ export class AgentService {
     /** The current run, when the backend lets it outlive its socket. */
     private reattachableRun(): RunLink | null {
         return this.run?.reattachable ? this.run : null;
+    }
+
+    /**
+     * Whether the backend answers a plain HTTP request, without opening a
+     * socket. Resolves false on a network error, a timeout, or a 5xx (the
+     * server is not serving yet); never rejects.
+     *
+     * A reattach loop waits on this between attempts instead of opening
+     * sockets into a dead network: the browser counts every failed WebSocket
+     * connect and holds back the next one to the same server for longer each
+     * time (up to a minute), so failed attempts during an outage would delay
+     * the first one after it. HTTP requests are not held back.
+     */
+    async probeReachable(timeoutMs: number = REACHABILITY_PROBE_TIMEOUT_MS): Promise<boolean> {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
+        try {
+            const httpUrl = new URL(this.baseUrl);
+            const response = await fetch(`${httpUrl.protocol}//${httpUrl.host}/health`, {
+                cache: 'no-store',
+                signal: controller.signal,
+            });
+            return response.status < 500;
+        } catch {
+            return false;
+        } finally {
+            clearTimeout(timer);
+        }
     }
 
     /**
@@ -477,8 +553,10 @@ export class AgentService {
             if (!run || run.runId !== request.run_id || run.state !== 'reattaching') {
                 throw new Error(`Run ${request.run_id} is not waiting to be reattached`);
             }
+            run.reattachAttempts++;
         } else {
             this.run = new RunLink(request.run_id, callbacks);
+            this.run.threadId = (request as AgentRunRequest).thread_id ?? null;
             // The run this one waited for is gone now, and its stop with it
             // unless that was settled in time.
             if (stopping && !stopping.stopSettled) {
@@ -624,9 +702,11 @@ export class AgentService {
 
         return new Promise<void>((resolve, reject) => {
             let hasResolved = false;
+            let openTimer: ReturnType<typeof setTimeout> | undefined;
             const finish = (error?: Error) => {
                 if (hasResolved) return;
                 hasResolved = true;
+                clearTimeout(openTimer);
                 this.connecting = false;
                 if (this.activeConnectFinish === finish) {
                     this.activeConnectFinish = null;
@@ -710,10 +790,24 @@ export class AgentService {
                 return;
             }
 
+            const connId = this.connectionId;
+            if (reattach) {
+                openTimer = setTimeout(() => {
+                    if (attempt.socketOpened || this.connectionId !== connId) return;
+                    // Reject before close(), as on the connect timeout.
+                    finish(new ConnectTimeoutError(attemptEvidence(attempt), REATTACH_OPEN_TIMEOUT_MS));
+                    this.closeSocket(1000, 'Connection attempt timed out', {
+                        notifyClose: false,
+                        keepDetachedRun: true,
+                    });
+                }, REATTACH_OPEN_TIMEOUT_MS);
+            }
+
             // Capture the WebSocket instance to avoid race conditions if connect()
             // is called again before auth completes. The second connect() would call
             // close() which sets this.ws = null, but we need the original instance.
             wsInstance.onopen = () => {
+                clearTimeout(openTimer);
                 attempt.stage = 'authenticating';
                 attempt.socketOpened = true;
                 attempt.openedAt = Date.now();
@@ -747,7 +841,6 @@ export class AgentService {
                 // Note: Don't resolve here - wait for ready event
             };
 
-            const connId = this.connectionId;
             wsInstance.onmessage = (event) => {
                 // A frame buffered on a socket that close() has already
                 // replaced must not be acked, counted or queued against the
@@ -760,8 +853,11 @@ export class AgentService {
                 // A replayed event this run has already handled. Checked again
                 // when the event's turn comes: one handled on the lost socket
                 // may still be finishing when its replay arrives.
+                // The backend numbers only events that ask for no answer, so a
+                // `seq` on a request would be its payload, never a replay
+                // position.
                 const rawSeq = (parsed as { seq?: unknown }).seq;
-                const seq = typeof rawSeq === 'number' ? rawSeq : null;
+                const seq = typeof rawSeq === 'number' && !isBackendRequestEvent(parsed.event) ? rawSeq : null;
                 const run = seq !== null ? this.reattachableRun() : null;
                 if (run && seq !== null && seq <= run.lastSeq) {
                     logger(`AgentService: Ignoring "${parsed.event}" seq ${seq}, already handled`, 1);
@@ -960,6 +1056,8 @@ export class AgentService {
             run.state = 'reattaching';
             run.detachedAt = now;
             run.dropEvidence = evidence;
+            run.losses = 0;
+            run.reattachAttempts = 0;
             run.deadline = now + graceMs;
             run.deadlineTimer = setTimeout(() => {
                 if (this.run === run && run.state === 'reattaching') {
@@ -970,7 +1068,10 @@ export class AgentService {
         } else if (run.deadline !== null && now >= run.deadline) {
             return false;
         }
-        logger(`AgentService: Run ${run.runId} lost its connection (code ${code}); reattaching from seq ${run.lastSeq}`, 1);
+        // Counted for every loss: a socket opened to reattach can reach
+        // `ready` and be lost before the server's confirmation arrives.
+        run.losses++;
+        logger(`AgentService: Run ${run.runId} lost its connection (code ${code}, loss ${run.losses}); reattaching from seq ${run.lastSeq}`, 1);
         // Reset before notifying: the callback starts the reattach, which must
         // find this socket's state already gone.
         this.resetConnectionState({ keepRunQueues: true });
@@ -1058,6 +1159,72 @@ export class AgentService {
     }
 
     /**
+     * Ask the server to park `runId`, which is waiting only on cards the user
+     * can answer later, instead of stopping it. Waits briefly for the server
+     * to settle the run; a refusal (the run also waits on something that
+     * cannot park) stops it as `cancel()` would. Either way the socket is
+     * closed without notifying the run's callbacks.
+     *
+     * Once the server has the frame it keeps the park even if the socket
+     * closes before the run has ended, so the wait only bounds how long a
+     * refusal can take to arrive.
+     */
+    async parkRun(runId: string, waitMs: number = PARK_SETTLE_WAIT_MS): Promise<ParkOutcome> {
+        const run = this.run;
+        if (!run || run.runId !== runId || run.terminal || run.cancelRequested || run.state !== 'live') {
+            return 'unavailable';
+        }
+        const connectionId = this.connectionId;
+        const settled = new Promise<ParkOutcome>((resolve) => {
+            this.pendingPark?.('ended');
+            this.pendingPark = resolve;
+        });
+        if (!this.sendPark(runId)) {
+            this.settlePark('unavailable');
+            return 'unavailable';
+        }
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const outcome = await Promise.race([
+            settled,
+            new Promise<ParkOutcome>((resolve) => { timer = setTimeout(() => resolve('sent'), waitMs); }),
+        ]).finally(() => clearTimeout(timer));
+        if (this.pendingPark) this.settlePark(outcome);
+        if (outcome === 'refused') {
+            if (connectionId === this.connectionId) await this.cancel();
+            return outcome;
+        }
+        this.closeSocket(1000, 'Run parked', { notifyClose: false, onlyIfConnectionId: connectionId });
+        return outcome;
+    }
+
+    /**
+     * Follow the job waits this client's runs start (`job_wait_request`), so
+     * the window can wait on the job past the live wait. Returns the
+     * unsubscribe.
+     */
+    onJobWait(listener: (wait: LiveJobWait) => void): () => void {
+        this.jobWaitListeners.add(listener);
+        return () => this.jobWaitListeners.delete(listener);
+    }
+
+    /**
+     * Send the `park` frame for `runId` without waiting for an answer, for a
+     * client that is going away. Returns false when it could not be sent.
+     */
+    sendPark(runId: string): boolean {
+        const run = this.run;
+        if (!run || run.runId !== runId || run.terminal || run.state !== 'live') return false;
+        logger(`AgentService: Parking run ${runId}`, 1);
+        return this.send({ type: 'park', run_id: runId });
+    }
+
+    private settlePark(outcome: ParkOutcome): void {
+        const resolve = this.pendingPark;
+        this.pendingPark = null;
+        resolve?.(outcome);
+    }
+
+    /**
      * While a run stopped during a reconnect is still being reached to deliver
      * its cancel, a new run waits for it. Resolves once that run has ended or
      * `CANCEL_HANDOFF_WAIT_MS` has passed; null when nothing is waited for.
@@ -1106,6 +1273,8 @@ export class AgentService {
             reason,
             evidence: run.dropEvidence ?? baselineConnectionEvidence('mid_run'),
             gapMs: run.detachedAt !== null ? Math.max(0, Date.now() - run.detachedAt) : 0,
+            attempts: run.reattachAttempts,
+            losses: run.losses,
         });
     }
 
@@ -1118,7 +1287,7 @@ export class AgentService {
         run.detachedAt = null;
         run.deadline = null;
         run.clearDeadline();
-        logger(`AgentService: Reattached run ${run.runId} after ${gapMs}ms; ${event.replayed} event(s) replayed`, 1);
+        logger(`AgentService: Reattached run ${run.runId} after ${gapMs}ms on socket ${run.reattachAttempts} (${run.losses} lost); ${event.replayed} event(s) replayed`, 1);
         this.noteRunEvent(run.runId, 'reattached', `${event.replayed} replayed`);
         if (run.cancelRequested) {
             // Stopped while reconnecting. The user has already left the run,
@@ -1137,6 +1306,8 @@ export class AgentService {
             evidence: run.dropEvidence ?? baselineConnectionEvidence('mid_run'),
             gapMs,
             replayed: event.replayed,
+            attempts: run.reattachAttempts,
+            losses: run.losses,
         });
     }
 
@@ -1527,6 +1698,7 @@ export class AgentService {
                         modelId: event.model_id,
                         modelName: event.model_name,
                         chargeType: event.charge_type,
+                        ...(event.feature_credit ? { featureCredit: event.feature_credit } : {}),
                     };
                     this.callbacks.onRequestAck?.(ackData);
                     break;
@@ -1562,7 +1734,9 @@ export class AgentService {
 
                 case 'done':
                     if (this.run) this.run.terminal = true;
+                    this.settlePark('ended');
                     this.callbacks.onDone();
+                    this.settleCancelEndWait();
                     break;
 
                 case 'pong':
@@ -1578,6 +1752,7 @@ export class AgentService {
                     break;
 
                 case 'thread':
+                    if (this.run) this.run.threadId = event.thread_id;
                     this.callbacks.onThread(event.thread_id, event.retry_truncation);
                     break;
 
@@ -1595,6 +1770,9 @@ export class AgentService {
                     }
                     // Call onError callback
                     this.callbacks.onError(event);
+                    // A stopped run ends with its `canceled` error, after
+                    // the frame carrying what it still produced.
+                    this.settleCancelEndWait();
                     // Backend behavior: some errors close connection (auth, internal),
                     // others keep it open (LLM errors, rate limits, invalid_request).
                     // Since each connect() is for a single run (for now), close on any error.
@@ -1703,6 +1881,33 @@ export class AgentService {
                     this.callbacks?.onBatchApprovalStale?.(event);
                     break;
 
+                case 'table_card_request':
+                    logger("AgentService: Received table_card_request", { card_id: event.card_id, sources: event.sources.length }, 1);
+                    if (this.callbacks?.onTableCardRequest) {
+                        this.callbacks.onTableCardRequest(event);
+                    } else {
+                        // A client that cannot show the card declines: nothing
+                        // is created, and the run is not stalled for the card's
+                        // whole timeout.
+                        logger("AgentService: No table card handler, declining", 1);
+                        this.sendDecision({
+                            type: 'table_card_response',
+                            card_id: event.card_id,
+                            approved: false,
+                        });
+                    }
+                    break;
+
+                case 'table_card_stale':
+                    logger("AgentService: Received table_card_stale", event, 1);
+                    this.callbacks?.onTableCardStale?.(event);
+                    break;
+
+                case 'park_refused':
+                    logger(`AgentService: Park of run ${event.run_id ?? '(unknown)'} refused (${event.reason})`, 1);
+                    this.settlePark('refused');
+                    break;
+
                 case 'ask_user_question_request':
                     logger("AgentService: Received ask_user_question_request", event, 1);
                     // This event is handled by the UI via callback
@@ -1762,12 +1967,14 @@ export class AgentService {
                     }
                     logger(`AgentService: Received ${eventName}`, dataEvent, 1);
                     const requestConnectionId = this.connectionId;
-                    // A run the user stopped while it was reattaching only
-                    // waits to deliver the cancel; nothing queued for it runs.
+                    const owner = this.run;
+                    // Nothing queued for a run the user stopped runs, though
+                    // its socket stays open for the cancel (or, while it is
+                    // reattaching, until it can deliver the cancel).
                     const isCurrent = (): boolean =>
-                        run
-                            ? this.run === run && !run.cancelRequested
-                            : this.connectionId === requestConnectionId;
+                        !owner?.cancelRequested && (run
+                            ? this.run === run
+                            : this.connectionId === requestConnectionId);
                     const context: AgentDataRequestContext = {
                         assertCurrent: () => {
                             if (!isCurrent()) {
@@ -1776,15 +1983,31 @@ export class AgentService {
                         },
                         receivedAt,
                         reportPhase: (phase) => keepalive.setPhase(phase),
+                        ...(owner ? {
+                            run: { runId: owner.runId, threadId: owner.threadId },
+                            runStopped: owner.stopSignal,
+                        } : {}),
                     };
                     const tracked = run && requestId !== null
-                        ? run.trackReply(
-                            requestId,
-                            eventName === 'agent_action_execute' && typeof dataEvent.action_id === 'string'
-                                ? dataEvent.action_id
-                                : null,
-                        )
+                        ? run.trackReply(requestId, executedAction(eventName, dataEvent))
                         : null;
+                    // A job the run waits for live: the window follows it past
+                    // the live wait (`onJobWait`).
+                    if (eventName === 'job_wait_request' && requestId !== null && owner) {
+                        const wait: LiveJobWait = {
+                            runId: owner.runId,
+                            threadId: owner.threadId ?? null,
+                            toolCallId: String(dataEvent?.tool_call_id ?? ''),
+                            jobId: String(dataEvent?.job_id ?? ''),
+                        };
+                        for (const listener of this.jobWaitListeners) {
+                            try {
+                                listener(wait);
+                            } catch (error) {
+                                logger(`AgentService: job wait listener failed: ${String(error)}`, 1);
+                            }
+                        }
+                    }
                     const respond = (response: Record<string, any> | PreparedJsonMessage) => {
                         keepalive.stop();
                         if (run && tracked) {
@@ -1914,17 +2137,22 @@ export class AgentService {
      * reattach; without that it would keep going on the server for the grace
      * period. If the reattach fails the run ends anyway.
      * @param waitMs Time to wait after sending cancel before closing (default: 250ms)
+     * @param options.closeOnEnd Close as soon as the backend has ended the run
+     *   (its `error` or `done` frame has been handled), with `waitMs` as the
+     *   longest wait. The backend sends what the stopped run still produced,
+     *   such as its resolved citations, ahead of those frames.
      */
-    async cancel(waitMs: number = 250): Promise<void> {
+    async cancel(waitMs: number = 250, options: { closeOnEnd?: boolean } = {}): Promise<void> {
         this.connectEpoch++;
-        return this.sendCancel(waitMs);
+        return this.sendCancel(waitMs, options);
     }
 
     /** `cancel()` without abandoning a connect that is waiting to start. */
-    private async sendCancel(waitMs: number = 250): Promise<void> {
+    private async sendCancel(waitMs: number = 250, options: { closeOnEnd?: boolean } = {}): Promise<void> {
         if (this.run?.state === 'reattaching') {
             logger(`AgentService: Run ${this.run.runId} is reattaching; cancelling it once reattached`, 1);
             this.run.cancelRequested = true;
+            this.run.markStopped();
             return;
         }
         if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
@@ -1933,23 +2161,40 @@ export class AgentService {
             return;
         }
 
-        // Nothing queued for the run starts while the cancel is flushed.
-        if (this.run) this.run.cancelRequested = true;
+        // Nothing queued for the run starts while the cancel is flushed, and
+        // work its requests started stops.
+        if (this.run) {
+            this.run.cancelRequested = true;
+            this.run.markStopped();
+        }
 
         // Capture the generation being cancelled: if a new run connects
         // during the flush wait below, the deferred close must not tear it down.
         const connectionIdToCancel = this.connectionId;
 
-        // Send cancel message to backend
+        // Send cancel message to backend. It names the run, so the server
+        // stops that run even when the cancel arrives before the run's request
+        // (Stop while the socket waits for `ready`).
         logger('AgentService: Sending cancel message', 1);
-        this.ws.send(JSON.stringify({ type: 'cancel' }));
+        this.ws.send(JSON.stringify({ type: 'cancel', run_id: this.run?.runId }));
         if (this.run) this.run.stopSettled = true;
 
-        // Wait briefly to allow the message to be flushed
-        await new Promise((resolve) => setTimeout(resolve, waitMs));
+        // Wait for the message to be flushed, or for the run to end.
+        await new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, waitMs);
+            if (!options.closeOnEnd) return;
+            this.settleCancelEndWait();
+            this.cancelEndWait = () => { clearTimeout(timer); resolve(); };
+        });
 
         // Close the connection (no-op if a newer connection superseded it)
         this.closeSocket(1000, 'User cancelled', { onlyIfConnectionId: connectionIdToCancel });
+    }
+
+    private settleCancelEndWait(): void {
+        const settle = this.cancelEndWait;
+        this.cancelEndWait = null;
+        settle?.();
     }
 
     /**
@@ -1964,13 +2209,7 @@ export class AgentService {
      */
     sendApprovalResponse(actionId: string, approved: boolean, userInstructions?: string | null, actionChanges?: import('../protocol/duplicates').MergeItemsChoices): boolean {
         logger(`AgentService: Sending approval response for ${actionId}: ${approved}${userInstructions ? ' (with instructions)' : ''}`, 1);
-        return this.sendDecision({
-            type: 'deferred_approval_response',
-            action_changes: actionChanges,
-            action_id: actionId,
-            approved,
-            user_instructions: userInstructions,
-        });
+        return this.sendDecision(deferredApprovalResponse(actionId, approved, userInstructions, actionChanges));
     }
 
     /**
@@ -2015,17 +2254,29 @@ export class AgentService {
         approved: boolean,
         mode: BatchApprovalMode,
         userInstructions?: string | null,
-        table?: import('../protocol/artifactProtocol').TableApprovalIdentity,
     ): boolean {
         logger(`AgentService: Sending batch approval response for ${approvalId}: ${approved} (${mode})${userInstructions ? ' (with instructions)' : ''}`, 1);
-        return this.sendDecision({
-            type: 'batch_approval_response',
-            ...(table ? { table } : {}),
-            approval_id: approvalId,
-            approved,
-            mode,
-            user_instructions: userInstructions,
-        });
+        return this.sendDecision(batchApprovalResponse(approvalId, approved, mode, userInstructions));
+    }
+
+    /**
+     * Send the answer to a table card: the edited input on an approval, or a
+     * decline with optional instructions. Correlated by `card_id`.
+     * @returns false if the socket was not open, so the answer never left the
+     *   client.
+     */
+    sendTableCardResponse(response: WSTableCardResponse): boolean {
+        logger(`AgentService: Sending table card response for ${response.card_id}: ${response.approved ? response.choice ?? 'create' : 'declined'}`, 1);
+        return this.sendDecision(response);
+    }
+
+    /**
+     * Send an answer built for a parked card as the live response it is:
+     * the card was shown again by the run on this socket.
+     */
+    sendCardAnswer(answer: ParkedCardAnswer): boolean {
+        logger(`AgentService: Sending "${answer.type}" to a card shown again`, 1);
+        return this.sendDecision(answer as unknown as Record<string, any>);
     }
 
     /**
@@ -2046,12 +2297,7 @@ export class AgentService {
         cancelled: boolean = false,
     ): boolean {
         logger(`AgentService: Sending ask_user_question response for ${questionId}: ${cancelled ? 'cancelled' : `${answers.length} answer(s)`}`, 1);
-        return this.sendDecision({
-            type: 'ask_user_question_response',
-            question_id: questionId,
-            answers,
-            cancelled,
-        });
+        return this.sendDecision(askUserQuestionResponse(questionId, answers, cancelled));
     }
 
 }

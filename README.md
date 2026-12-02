@@ -72,6 +72,8 @@ npm run build
 
 The XPI is written to `.scaffold/build/beaver-local.xpi`. No server settings are needed: a build without Beaver backend configuration always starts in local mode.
 
+Dependency install scripts are disabled in `.npmrc`; neither the build nor the tests need them. The unit tests need Node 22.16 or later, for `node:sqlite`.
+
 Run the unit tests with `npm test`.
 
 ## Credits and license

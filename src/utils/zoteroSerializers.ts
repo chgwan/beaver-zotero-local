@@ -1,10 +1,10 @@
+import { isBeaverAuthoredAnnotation } from '../constants/annotations';
 import { serializeCollectionReadIdentity } from '../services/collections/collectionIdentity';
 import type { ContentKind } from '@beaver/agent-core/extract/document/shared/contentKinds';
 import { logger } from '@beaver/agent-core/platform/logger';
 import { AnnotationResultItem, NoteResultItem } from '@beaver/agent-core/protocol/agentProtocol';
 import type { ItemSearchResult } from '@beaver/agent-core/transport/clients/searchService';
 import { AttachmentDataHashedFields, AttachmentDataWithMimeType, AttachmentStub, BibliographicIdentifier, CollectionSummary, ItemData, ItemDataHashedFields, ItemStub, ItemSummary, ZoteroCollection, ZoteroCreator, ZoteroLibrary } from '@beaver/agent-core/types/zotero';
-import { v4 as uuidv4 } from 'uuid';
 import { getContentKind } from '../services/documentExtraction/attachmentResolution';
 import { skippedItemsManager } from '../services/skippedItemsManager';
 import { calculateObjectHash } from '../utils/hash';
@@ -407,7 +407,7 @@ export async function serializeItemSummary(item: Zotero.Item): Promise<ItemSumma
  */
 export function itemSearchResultFromZoteroItem(item: Zotero.Item): ItemSearchResult {
     return {
-        id: uuidv4(),
+        id: crypto.randomUUID(),
         library_id: item.libraryID,
         zotero_key: item.key,
         library_ref: libraryRefForLibraryID(item.libraryID) ?? undefined,
@@ -735,6 +735,7 @@ export function serializeAnnotation(
         page_label: ann.annotationPageLabel ?? null,
         tags,
         author: ann.annotationAuthorName || null,
+        created_by: isBeaverAuthoredAnnotation(ann.annotationAuthorName) ? 'beaver' : 'user',
         attachment_id: attachmentInfo?.item_id ?? null,
         item_id: itemInfo?.item_id ?? null,
         item_type: itemInfo?.item_type ?? null,

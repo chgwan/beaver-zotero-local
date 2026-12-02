@@ -77,11 +77,14 @@ import {
 import { popupMessagesAtom } from '../../../react/atoms/ui';
 import { selectedModelAtom } from '../../../react/atoms/models';
 import { sessionAtom } from '../../../react/atoms/auth';
-import { attachThreadAdmission, setAdmission, threadAdmissionAtom, threadConflictAtom } from '../../../react/runtime/threadAdmission';
-import { threadPresenceAtom, viewedHistoryRevisionAtom } from '../../../react/runtime/threadProjection';
+import { attachThreadAdmission } from '../../../react/runtime/threadAdmission';
+import { setAdmission, threadAdmissionAtom, threadConflictAtom, viewedHistoryRevisionAtom } from '../../../src/services/agentRuns/threadAdmission';
+import { threadPresenceAtom } from '../../../react/runtime/threadProjection';
 import { initializeWindowRuntime } from '../../../react/runtime/windowRuntime';
-import { releaseWriter } from '../../../react/runtime/threadWriter';
+import { releaseWriter } from '../../../src/services/agentRuns/threadWriter';
+import { getRunSession } from '../../../src/services/agentRuns/runSession';
 import { ThreadPresence } from '../../../src/services/threads/threadPresence';
+import { chatStore } from '../../helpers/runSession';
 
 initializeWindowRuntime({ id: 'a', status: 'ready', hostWindow: {} } as any);
 setBackendAccessPolicy(() => {
@@ -95,7 +98,7 @@ beforeEach(() => {
     loopCalls.length = 0;
     script.length = 0;
     backendProbe.calls = 0;
-    releaseWriter();
+    releaseWriter(getRunSession());
     clearClientShutDownLatch();
     const presence = new ThreadPresence();
     presence.reset(getCredentialGeneration());
@@ -107,15 +110,15 @@ beforeEach(() => {
         threads: { invalidateViews: vi.fn(), patchThread: vi.fn() },
     };
     presence.subscribe((snapshot) => store.set(threadPresenceAtom, snapshot));
-    store.set(threadAdmissionAtom, null);
-    store.set(threadConflictAtom, null);
+    chatStore().set(threadAdmissionAtom, null);
+    chatStore().set(threadConflictAtom, null);
     store.set(popupMessagesAtom, []);
-    store.set(currentThreadIdAtom, null);
-    store.set(viewedHistoryRevisionAtom, 0);
-    store.set(activeRunAtom, null);
-    store.set(threadRunsAtom, []);
-    store.set(isWSChatPendingAtom, false);
-    store.set(wsErrorAtom, null);
+    chatStore().set(currentThreadIdAtom, null);
+    chatStore().set(viewedHistoryRevisionAtom, 0);
+    chatStore().set(activeRunAtom, null);
+    chatStore().set(threadRunsAtom, []);
+    chatStore().set(isWSChatPendingAtom, false);
+    chatStore().set(wsErrorAtom, null);
     store.set(sessionAtom, null);
     store.set(selectedModelAtom, {
         id: 'custom-1',
@@ -238,10 +241,10 @@ describe('the admission poller in local mode', () => {
         const setTimeoutSpy = vi.fn();
         (Zotero as any).Beaver.runtime = { addWindowCleanup: vi.fn() };
         attachThreadAdmission({ id: 'poller', status: 'ready', hostWindow: { setTimeout: setTimeoutSpy, clearTimeout: vi.fn() } } as any);
-        store.set(currentThreadIdAtom, 'local-thread');
+        chatStore().set(currentThreadIdAtom, 'local-thread');
 
-        setAdmission(store.set, 'local-thread', null, 'unknown');
-        setAdmission(store.set, 'local-thread', null, 'active');
+        setAdmission(chatStore().set, 'local-thread', null, 'unknown');
+        setAdmission(chatStore().set, 'local-thread', null, { state: 'active', run_id: 'r1' });
 
         expect(setTimeoutSpy).not.toHaveBeenCalled();
         expect(backendProbe.calls).toBe(0);

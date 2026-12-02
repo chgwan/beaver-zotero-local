@@ -2,15 +2,16 @@ import { threadReadOnlyAtom } from '../../runtime/threadProjection';
 import { useSurfaceWindow } from '../../runtime/SurfaceWindowContext';
 import React, { useMemo, useEffect, useState, useCallback } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
-import { AgentRun } from '@beaver/agent-core/agents/types';
+import { AgentRun, isRunFinished } from '@beaver/agent-core/agents/types';
 import { RepeatIcon, MoreHorizontalIcon, ArrowDownIcon, ArrowRightIcon, CopyIcon, LinkIcon, ToolsIcon } from '../icons/icons';
 import { copyToClipboard } from '../../utils/clipboard';
 import IconButton from '@beaver/agent-ui/primitives/IconButton';
 import MenuButton from '@beaver/agent-ui/primitives/MenuButton';
 import type { MenuItem } from '@beaver/agent-ui/primitives/ContextMenu';
 import Button from '@beaver/agent-ui/primitives/Button';
-import CitedSourcesList from '@beaver/agent-ui/chat/CitedSourcesList';
-import { renderToHTML, preprocessNoteContent, renderToMarkdownAsync } from '../../utils/citationRenderers';
+import CitedSourcesList, { mergeWebPagesByDoi } from '@beaver/agent-ui/chat/CitedSourcesList';
+import { renderToHTML, preprocessNoteContent } from '../../utils/citationRenderers';
+import { copyResponseMarkdown } from '../../utils/exportSource';
 import CopyButton from '../ui/buttons/CopyButton';
 import { citationMapAtom, citationsByRunIdAtom, citationKeyToMarkerAtom } from '@beaver/agent-core/citations/atoms';
 import { externalReferenceItemMappingAtom, externalReferenceMappingAtom } from '@beaver/agent-core/citations/externalReferences';
@@ -18,7 +19,7 @@ import { CitedSource, getCitationKey } from '@beaver/agent-core/types/citations'
 import { messageSourcesVisibilityAtom, toggleMessageSourcesVisibilityAtom, setMessageSourcesVisibilityAtom } from '../../atoms/messageUIState';
 import { allRunsAtom, mergeRunToolResults, resumeChainAtom } from '@beaver/agent-core/run-state/atoms';
 import { sumChainUsage } from '@beaver/agent-core/run-state/runResumeHelpers';
-import { extractRunResponseContent } from '../../utils/threadContent';
+import { extractRunResponseContent, NOTE_SECTION_LABELS } from '../../utils/threadContent';
 import { resolveToolCallLabelEnrichMap } from '../../utils/toolCallLabelEnrich';
 import TokenUsageDisplay from './TokenUsageDisplay';
 import { isRunReconnectingAtom, regenerateFromRunAtom, retryPendingRunIdAtom, streamingDoneRunIdsAtom } from '../../atoms/agentRunAtoms';
@@ -101,8 +102,9 @@ export const AgentRunFooter: React.FC<AgentRunFooterProps> = ({ run }) => {
             }
         }
 
-        return unique;
-    }, [runCitations, citationMarkerMap]);
+        // A web page that is a paper cited elsewhere lists once, as the work.
+        return mergeWebPagesByDoi(unique, externalReferencesMap);
+    }, [runCitations, citationMarkerMap, externalReferencesMap]);
 
     // Sources visibility state
     const sourcesVisibilityMap = useAtomValue(messageSourcesVisibilityAtom);
@@ -150,7 +152,9 @@ export const AgentRunFooter: React.FC<AgentRunFooterProps> = ({ run }) => {
             {
                 label: 'Copy',
                 icon: CopyIcon,
-                onClick: () => handleCopy()
+                onClick: () => handleCopy(),
+                // Web citations are written from their resolved page.
+                disabled: isResolvingCitations,
             },
             {
                 label: 'Copy link to message',
@@ -193,18 +197,19 @@ export const AgentRunFooter: React.FC<AgentRunFooterProps> = ({ run }) => {
         return items;
     };
 
+    const copyContent = useCallback(() => copyResponseMarkdown(chainRuns), [chainRuns]);
+
     const handleCopy = async () => {
-        const formattedContent = await renderToMarkdownAsync(await buildRunContent());
-        await copyToClipboard(formattedContent);
+        await copyToClipboard(await copyContent());
     };
 
     const buildRunNoteContentHtml = async () => {
         const userQuestion = messageRun.user_prompt.content;
         const sections: string[] = [];
         if (userQuestion) {
-            sections.push(`## User\n\n> ${userQuestion.replace(/\n/g, '\n> ')}`);
+            sections.push(`## ${NOTE_SECTION_LABELS.user}\n\n> ${userQuestion.replace(/\n/g, '\n> ')}`);
         }
-        sections.push(`## Beaver\n\n${await buildRunContent()}`);
+        sections.push(`## ${NOTE_SECTION_LABELS.beaver}\n\n${await buildRunContent()}`);
         const noteMarkdown = sections.join('\n\n---\n\n');
 
         const renderContent = preprocessNoteContent(noteMarkdown);
@@ -356,7 +361,7 @@ export const AgentRunFooter: React.FC<AgentRunFooterProps> = ({ run }) => {
                     />
 
                     {/* Usage display */}
-                    {(getHost().config?.isDevelopment() ?? false) && run.status === 'completed' && chainUsage != null && chainCost != null && (
+                    {(getHost().config?.isDevelopment() ?? false) && isRunFinished(run) && chainUsage != null && chainCost != null && (
                         <TokenUsageDisplay usage={chainUsage} cost={chainCost} />
                     )}
 
@@ -382,9 +387,9 @@ export const AgentRunFooter: React.FC<AgentRunFooterProps> = ({ run }) => {
                         showArrow
                     >
                         <CopyButton
-                            content={buildRunContent}
-                            formatContent={renderToMarkdownAsync}
+                            content={copyContent}
                             className="scale-11"
+                            disabled={isResolvingCitations}
                         />
                     </Tooltip>
                 </div>

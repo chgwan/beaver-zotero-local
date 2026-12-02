@@ -80,7 +80,11 @@ declare interface Response {
   readonly ok: boolean;
   readonly status: number;
   readonly statusText: string;
+  /** Read by the token-refresh guard to tell an auth-server answer from a proxy page. */
+  readonly headers: { get(name: string): string | null };
   text(): Promise<string>;
+  /** Read by `ApiService.postForBytes` for endpoints that answer with a file. */
+  arrayBuffer(): Promise<ArrayBuffer>;
 }
 
 declare interface RequestInit {
@@ -89,6 +93,8 @@ declare interface RequestInit {
   /** `Uint8Array` for a pre-encoded body — see `ApiService.postRaw`. */
   body?: string | Uint8Array;
   signal?: AbortSignal;
+  /** `no-store` for a probe whose answer must come from the network. */
+  cache?: "no-store";
 }
 
 declare function fetch(url: string, init?: RequestInit): Promise<Response>;

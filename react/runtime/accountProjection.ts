@@ -1,6 +1,7 @@
 import { backgroundProcessingStatusAtom, EMPTY_BACKGROUND_PROCESSING_STATUS } from '../atoms/backgroundProcessing';
 import { threadNavigationSeqAtom } from "../atoms/threads";
 import { preferencesRevisionAtom } from "../atoms/preferences";
+import { requestPlusToolsAtom } from "../atoms/ui";
 import {
     refreshCustomModelsAtom,
     resetUserModelStateAtom,
@@ -14,6 +15,7 @@ import { store } from "../store";
 import {
     sessionAtom,
     authLoadingAtom,
+    sessionRestoreAtom,
     loginLoadingAtom,
     resetLoginFormState,
     isWaitingForProfileAtom,
@@ -34,20 +36,11 @@ import {
 import { setModelsAtom } from "../atoms/models";
 import {
     clearThreadAtom,
-    abandonActiveRunLocallyAtom,
 } from "../atoms/agentRunAtoms";
-import {
-    clearComposerAtom,
-    clearMessageContextAtom,
-} from "../atoms/messageComposition";
-import { activeAgentService } from "./localAgentService";
+import { clearComposerAtom, clearMessageContextAtom } from "../atoms/messageComposition";
 import {
     firstRunNextStepsDismissedAtom,
-    firstRunReturnRequestedAtom,
-    firstRunSuggestionsAtom,
-    firstRunSuggestionsErrorAtom,
-    firstRunSuggestionsLoadingAtom,
-    firstRunSuggestionsModeAtom,
+    firstRunPreviewAtom,
 } from "../atoms/firstRun";
 import { whereToStartVisibleAtom } from "../atoms/whereToStart";
 
@@ -68,6 +61,10 @@ export function attachAccountProjection(runtime: WindowRuntime): void {
                 );
             if (change.key === "openAiApiKey")
                 store.set(openAiApiKeyAtom, getPref("openAiApiKey") || "");
+            // Plain atom written by its toggles in this window; a change made
+            // elsewhere (another window, Settings) reaches it here.
+            if (change.key === "requestPlusTools")
+                store.set(requestPlusToolsAtom, !!getPref("requestPlusTools"));
             if (change.key === "anthropicApiKey")
                 store.set(
                     anthropicApiKeyAtom,
@@ -81,7 +78,6 @@ export function attachAccountProjection(runtime: WindowRuntime): void {
     let revision = -1;
     let modelsKey = "";
     let keysGeneration = -1;
-    let previousScope: number[] = [];
     const unsubscribe = account.subscribe((snapshot) => {
         if (
             runtime.status === "closing" ||
@@ -90,19 +86,14 @@ export function attachAccountProjection(runtime: WindowRuntime): void {
         )
             return;
         store.set(cloudConsentAtom, snapshot.cloudConsent ?? 'pending');
-        const scope = Zotero.Beaver.searchableLibraryIds ?? [];
-        if (previousScope.some((id) => !scope.includes(id))) {
-            activeAgentService().close(1000, "Library access changed");
-            store.set(abandonActiveRunLocallyAtom);
-        }
-        previousScope = [...scope];
+        // A library leaving the scope, or another account, also ends the
+        // session's run; the instance does that (`addon.agentRuns`).
         if (generation !== snapshot.generation) {
             store.set(backgroundProcessingStatusAtom, EMPTY_BACKGROUND_PROCESSING_STATUS);
             modelsKey = "";
-            activeAgentService().close(1000, "Account changed");
-            store.set(abandonActiveRunLocallyAtom);
             store.set(threadNavigationSeqAtom, (value) => value + 1);
-            store.set(clearThreadAtom);
+            // A table window has no chat to clear.
+            if (runtime.kind !== "table") store.set(clearThreadAtom);
             if (generation !== -1) store.set(resetUserModelStateAtom);
             store.set(clearComposerAtom);
             store.set(clearMessageContextAtom);
@@ -111,11 +102,7 @@ export function attachAccountProjection(runtime: WindowRuntime): void {
             if (!snapshot.authenticating || store.get(sessionAtom))
                 resetLoginFormState(store.set);
             store.set(firstRunNextStepsDismissedAtom, new Set());
-            store.set(firstRunReturnRequestedAtom, false);
-            store.set(firstRunSuggestionsModeAtom, false);
-            store.set(firstRunSuggestionsAtom, null);
-            store.set(firstRunSuggestionsErrorAtom, null);
-            store.set(firstRunSuggestionsLoadingAtom, false);
+            store.set(firstRunPreviewAtom, false);
             store.set(whereToStartVisibleAtom, false);
         }
         generation = snapshot.generation;
@@ -157,6 +144,7 @@ export function attachAccountProjection(runtime: WindowRuntime): void {
         }
         store.set(sessionAtom, snapshot.session);
         store.set(authLoadingAtom, !snapshot.initialized);
+        store.set(sessionRestoreAtom, snapshot.restore);
         store.set(loginLoadingAtom, snapshot.authenticating);
     });
     Zotero.Beaver.runtime.addWindowCleanup(runtime, unsubscribe);

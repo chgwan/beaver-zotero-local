@@ -60,6 +60,7 @@ import {
     isWSChatPendingAtom,
     sendWSMessageAtom,
 } from '../../../react/atoms/agentRunAtoms';
+import { chatStore } from '../../helpers/runSession';
 
 const run = (overrides: Partial<AgentRun> = {}) =>
     ({ id: 'run-1', thread_id: 'thread-1', status: 'in_progress', ...overrides }) as AgentRun;
@@ -68,9 +69,9 @@ beforeEach(() => {
     vi.clearAllMocks();
     clearClientShutDownLatch();
     store.set(sessionAtom, null);
-    store.set(activeRunAtom, null);
-    store.set(threadRunsAtom, []);
-    store.set(isWSChatPendingAtom, false);
+    chatStore().set(activeRunAtom, null);
+    chatStore().set(threadRunsAtom, []);
+    chatStore().set(isWSChatPendingAtom, false);
 });
 
 describe('local mode without an account', () => {
@@ -107,8 +108,8 @@ describe('local mode without an account', () => {
 
 describe('stopping and shutting down in local mode', () => {
     it('routes Stop to the local service', async () => {
-        store.set(activeRunAtom, run());
-        store.set(isWSChatPendingAtom, true);
+        chatStore().set(activeRunAtom, run());
+        chatStore().set(isWSChatPendingAtom, true);
 
         await store.set(closeWSConnectionAtom);
 
@@ -119,7 +120,7 @@ describe('stopping and shutting down in local mode', () => {
 
     it('closes the local run on shutdown', () => {
         localService.isConnected.mockReturnValue(true);
-        store.set(activeRunAtom, run());
+        chatStore().set(activeRunAtom, run());
 
         store.set(closeWSConnectionForShutdownAtom, 'Main window closed');
 

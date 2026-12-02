@@ -11,8 +11,14 @@ export type { ButtonVariant } from './Button';
 
 export { default as IconButton } from './IconButton';
 
+export { default as ErrorBoundary } from './ErrorBoundary';
+export type { ErrorBoundaryProps, ErrorBoundaryFallbackProps } from './ErrorBoundary';
+
 export { default as Tooltip } from './Tooltip';
 export type { TooltipProps } from './Tooltip';
+
+export { HoverLayerProvider, useHoverAnchor, useHoverLayer } from './HoverLayer';
+export type { HoverLayerApi, HoverSlot, HoverVariant } from './HoverLayer';
 
 export { default as DocsLink } from './DocsLink';
 export type { DocsLinkProps } from './DocsLink';

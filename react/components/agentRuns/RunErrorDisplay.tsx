@@ -9,11 +9,13 @@ import useSelectionContextMenu from '../../hooks/useSelectionContextMenu';
 import { parseTextWithLinksAndNewlines } from '../../utils/parseTextWithLinksAndNewlines';
 import { regenerateFromRunAtom, resumeFromRunAtom, retryPendingRunIdAtom } from '../../atoms/agentRunAtoms';
 import { runErrorVisibilityAtom, setRunErrorVisibilityAtom } from '../../atoms/messageUIState';
-import { remainingBeaverCreditsAtom, errorCreditCheckAtom } from '../../atoms/profile';
+import { remainingBeaverCreditsAtom, errorCreditCheckAtom, isPaymentPastDueAtom } from '../../atoms/profile';
 import { localModeEnabledAtom } from '../../atoms/localMode';
+import { useFixPayment } from '../../hooks/useFixPayment';
 import { beaverDefaultModelAtom, updateSelectedModelAtom, type ModelConfig } from '../../atoms/models';
 import { openPreferencesWindow } from '../../ui/openPreferencesWindow';
 import { getRunErrorTitle, stripRunErrorTypePrefix } from '@beaver/agent-core/run-state/runErrorCopy';
+import { resendableParkedRunIdAtom } from '@beaver/agent-core/run-state/parkedRun';
 
 interface RunError {
     type: string;
@@ -74,6 +76,9 @@ export const RunErrorDisplay: React.FC<RunErrorDisplayProps> = ({ runId, error, 
     const hasCredits = remainingCredits > 0;
     const defaultBeaverModel = useAtomValue(beaverDefaultModelAtom);
     const setErrorCreditCheck = useSetAtom(errorCreditCheckAtom);
+    const resendableRunId = useAtomValue(resendableParkedRunIdAtom);
+    const isPaymentPastDue = useAtomValue(isPaymentPastDueAtom);
+    const { fixPayment, isLoading: isFixPaymentLoading, error: fixPaymentError } = useFixPayment();
 
     // Visibility state
     const runErrorVisibility = useAtomValue(runErrorVisibilityAtom);
@@ -104,7 +109,13 @@ export const RunErrorDisplay: React.FC<RunErrorDisplayProps> = ({ runId, error, 
     // backend (truncate POST + undo). `clickedAction` remembers which button
     // started it so only that one shows the spinner; the others just disable.
     const isRetryPending = useAtomValue(retryPendingRunIdAtom) === runId;
-    const [clickedAction, setClickedAction] = useState<'retry' | 'try-with-beaver' | null>(null);
+    const [clickedAction, setClickedAction] = useState<'retry' | 'resume' | 'try-with-beaver' | null>(null);
+
+    // "Try again" keeps the response's progress: it continues the failed
+    // run, or sends a failed answer to the response's open cards again.
+    // "Start over" runs the whole response again from the user's message.
+    // Resuming continues a run on the server; local mode has none to continue.
+    const canResume = !localMode && isLastRun && (!!error.is_resumable || resendableRunId === runId);
 
     const handleRetry = async () => {
         setClickedAction('retry');
@@ -112,14 +123,16 @@ export const RunErrorDisplay: React.FC<RunErrorDisplayProps> = ({ runId, error, 
     };
 
     const handleResume = async () => {
-        await resumeFromRun(runId);
+        setClickedAction('resume');
+        await resumeFromRun({ runId, window: surfaceWindow });
     };
 
     const handleRetryWithBeaver = async () => {
         if (!defaultBeaverModel) return;
         setClickedAction('try-with-beaver');
         updateSelectedModel({ ...defaultBeaverModel, access_mode: 'app_key' });
-        await regenerateFromRun({ runId, window: surfaceWindow });
+        if (canResume) await resumeFromRun({ runId, window: surfaceWindow });
+        else await regenerateFromRun({ runId, window: surfaceWindow });
     };
 
     const handleToggle = () => {
@@ -128,8 +141,10 @@ export const RunErrorDisplay: React.FC<RunErrorDisplayProps> = ({ runId, error, 
 
     const displayMessage = stripRunErrorTypePrefix(error.message, error.type);
 
-    // Generic header title
-    const headerTitle = getRunErrorTitle(error.type);
+    // A usage limit caused by a failing payment is titled by its cause.
+    const headerTitle = !localMode && error.type === 'usage_limit_exceeded' && isPaymentPastDue
+        ? 'Payment failed'
+        : getRunErrorTitle(error.type);
     const { canTryWithBeaver, canGetBeaverCredits } = runErrorActionVisibility({
         hasBeaverFallback: Boolean(error.has_beaver_fallback),
         errorType: error.type,
@@ -138,8 +153,6 @@ export const RunErrorDisplay: React.FC<RunErrorDisplayProps> = ({ runId, error, 
         hasDefaultBeaverModel: Boolean(defaultBeaverModel),
         localMode,
     });
-    // Resuming continues a run on the server; local mode has none to continue.
-    const canResume = Boolean(error.is_resumable && isLastRun && !localMode);
     const canRetry = isLastRun;
     const primaryErrorAction = canResume
         ? 'resume'
@@ -227,7 +240,19 @@ export const RunErrorDisplay: React.FC<RunErrorDisplayProps> = ({ runId, error, 
                                         Try with Beaver
                                     </Button>
                                 )}
-                                {canGetBeaverCredits && (
+                                {!localMode && canGetBeaverCredits && isPaymentPastDue ? (
+                                    <Button
+                                        variant="error"
+                                        iconClassName="font-color-red"
+                                        onClick={fixPayment}
+                                        loading={isFixPaymentLoading}
+                                        disabled={isFixPaymentLoading}
+                                        data-run-error-action="update-payment"
+                                        data-run-error-primary-action={primaryActionAttr('get-beaver-credits')}
+                                    >
+                                        Update payment
+                                    </Button>
+                                ) : canGetBeaverCredits && (
                                     <Button
                                         variant="error"
                                         iconClassName="font-color-red"
@@ -238,20 +263,10 @@ export const RunErrorDisplay: React.FC<RunErrorDisplayProps> = ({ runId, error, 
                                         Get Beaver Credits
                                     </Button>
                                 )}
-                                <div className="flex-1" />
-                                {canResume && (
-                                    <Button
-                                        variant="error"
-                                        iconClassName="font-color-red"
-                                        rightIcon={LinkForwardIcon}
-                                        onClick={handleResume}
-                                        disabled={threadReadOnly || isRetryPending}
-                                        data-run-error-action="resume"
-                                        data-run-error-primary-action={primaryActionAttr('resume')}
-                                    >
-                                        Resume
-                                    </Button>
+                                {!localMode && isPaymentPastDue && fixPaymentError && (
+                                    <span className="text-sm font-color-red">{fixPaymentError}</span>
                                 )}
+                                <div className="flex-1" />
                                 {canRetry && (
                                     <Button
                                         variant="error"
@@ -263,7 +278,22 @@ export const RunErrorDisplay: React.FC<RunErrorDisplayProps> = ({ runId, error, 
                                         data-run-error-action="retry"
                                         data-run-error-primary-action={primaryActionAttr('retry')}
                                     >
-                                        <span className="font-color-red">Retry</span>
+                                        <span className="font-color-red">Start over</span>
+                                    </Button>
+                                )}
+                                {/* The action that keeps the response's progress goes last, where dialogs put the default. */}
+                                {canResume && (
+                                    <Button
+                                        variant="error"
+                                        iconClassName="font-color-red"
+                                        rightIcon={LinkForwardIcon}
+                                        onClick={handleResume}
+                                        disabled={threadReadOnly || isRetryPending}
+                                        loading={isRetryPending && clickedAction === 'resume'}
+                                        data-run-error-action="resume"
+                                        data-run-error-primary-action={primaryActionAttr('resume')}
+                                    >
+                                        Try again
                                     </Button>
                                 )}
                             </div>

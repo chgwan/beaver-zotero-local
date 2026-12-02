@@ -1,9 +1,10 @@
 import { isReaderAnnotationEvent, selectedTabIfAccepted } from '../../src/runtime/navigation';
+import { selectedTableTabItemID, TABLE_TAB_TYPE } from '../../src/ui/tableTabContextPane';
 import { getContextWindow } from '../runtime/windowRuntime';
 import { useEffect, useRef, useCallback } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { readerTextSelectionAtom } from '../atoms/messageComposition';
-import { currentReaderAttachmentAtom, updateReaderAttachmentAtom, clearReaderAttachmentAtom, isReaderLibrarySearchable, addItemToCurrentMessageItemsAtom, currentMessageItemsAtom, notifyReaderLibraryExcludedAtom } from '../atoms/messageComposition';
+import { currentReaderAttachmentAtom, updateReaderAttachmentAtom, clearReaderAttachmentAtom, isReaderLibrarySearchable, addItemToCurrentMessageItemsAtom, currentMessageItemsAtom, notifyReaderLibraryExcludedAtom, updateTableTabContextAtom } from '../atoms/messageComposition';
 import { logger } from '@beaver/agent-core/platform/logger';
 import { addSelectionChangeListener, getCurrentReader, getSelectedTextAsTextSelection } from '../utils/readerUtils';
 import { isValidAnnotationType, TextSelection } from '@beaver/agent-core/types/attachments/apiTypes';
@@ -59,6 +60,8 @@ async function waitForReaderByTabID(tabID: string, mainWindow: Window, timeoutMs
  * Mounted once per renderer, bound to its current main-window context.
  * Context replacement tears down the old reader listeners before rebinding.
  */
+/** The table item of the selected tab when it is a Beaver tab. */
+
 export function useReaderTabSelection() {
     const isBeaverUIVisible = useAtomValue(isBeaverUIVisibleAtom);
     const isAuthenticated = useAtomValue(isAuthenticatedAtom);
@@ -70,6 +73,7 @@ export function useReaderTabSelection() {
     const searchableLibraryIdsKey = searchableLibraryIds.join(',');
     const updateReaderAttachment = useSetAtom(updateReaderAttachmentAtom);
     const clearReaderAttachment = useSetAtom(clearReaderAttachmentAtom);
+    const updateTableTabContext = useSetAtom(updateTableTabContextAtom);
     const notifyReaderLibraryExcluded = useSetAtom(notifyReaderLibraryExcludedAtom);
     const setReaderTextSelection = useSetAtom(readerTextSelectionAtom);
     const setCurrentMessageItems = useSetAtom(currentMessageItemsAtom);
@@ -342,6 +346,9 @@ export function useReaderTabSelection() {
                 if (isMounted) {
                     detachActiveReader();
                     clearReaderAttachment();
+                    // A Beaver tab's table is the context instead.
+                    const tableItemID = selectedTableTabItemID(mainWindow);
+                    if (tableItemID) void updateTableTabContext(tableItemID);
                 }
             }
         };
@@ -413,6 +420,10 @@ export function useReaderTabSelection() {
                         ++tabTransitionGeneration;
                         const previousReader = detachActiveReader();
                         clearReaderAttachment();
+                        // A Beaver tab makes its table the current context.
+                        if (selectedTab.type === TABLE_TAB_TYPE && selectedTab.data?.itemID) {
+                            void updateTableTabContext(selectedTab.data.itemID);
+                        }
 
                         await BeaverTemporaryAnnotations.cleanupAll(previousReader as ZoteroReader);
                     }
@@ -467,7 +478,7 @@ export function useReaderTabSelection() {
 
                             try {
                                 const item = Zotero.Items.get(id);
-                                if(!item.isAnnotation() || !isValidAnnotationType(item.annotationType)) return;
+                                if (!item || !item.isAnnotation() || !isValidAnnotationType(item.annotationType)) return;
                                 if (item.parentID !== activeReaderItemID) return;
                                 // Skip Beaver's own writes. Author name is user-configurable and may be empty.
                                 if (wasWrittenByBeaver(item)) return;
@@ -554,5 +565,5 @@ export function useReaderTabSelection() {
                 logger(`useReaderTabSelection: Error cleaning up temporary annotations on unmount: ${error}`);
             });
         };
-    }, [setupReader, detachActiveReader, setReaderTextSelection, updateReaderAttachment, clearReaderAttachment, notifyReaderLibraryExcluded, mainWindow, waitForInternalReader, isBeaverUIVisible, localMode, isAuthenticated, isDeviceAuthorized, hasAuthorized, isLibraryAccessReady, searchableLibraryIdsKey]);
+    }, [setupReader, detachActiveReader, setReaderTextSelection, updateReaderAttachment, clearReaderAttachment, updateTableTabContext, notifyReaderLibraryExcluded, mainWindow, waitForInternalReader, isBeaverUIVisible, localMode, isAuthenticated, isDeviceAuthorized, hasAuthorized, isLibraryAccessReady, searchableLibraryIdsKey]);
 }

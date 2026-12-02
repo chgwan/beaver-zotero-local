@@ -5,6 +5,7 @@ import {
     getCitationBoundingBoxes,
     getContentKind,
     getSymbolicLocation,
+    type Citation as CitationMetadata,
 } from '@beaver/agent-core/types/citations';
 import {
     externalReferenceMappingAtom,
@@ -12,12 +13,15 @@ import {
     getExternalReferenceUrl,
 } from '@beaver/agent-core/citations/externalReferences';
 import { pageLabelsByAttachmentIdAtom, externalFileLocalPathsAtom } from '@beaver/agent-core/citations/atoms';
+import { textFragmentUrl, webCitationExport, webPageSiteName } from '@beaver/agent-core/identity/webPages';
+import { formatRegistryDate } from '@beaver/agent-core/citations/externalRecordDisplay';
 import { useCitationMarker } from './useCitationMarker';
 import { getHost } from '../host';
-import type { CitationExportRender } from '../host/types';
-import { useCitationViewModel } from './useCitationViewModel';
+import type { CitationExportRender, CitationReaderTarget } from '../host/types';
+import { useCitationViewModel, type CitationViewModel } from './useCitationViewModel';
+import SiteIcon from './SiteIcon';
 import { hasAlternateModifier, useAlternateActivation } from './useAlternateActivation';
-import { Icon, LibraryIcon, PdfIcon, FileIcon, GlobalSearchIcon, NoteIcon, HighlighterIcon, TextAlignLeftIcon, ExternalLinkIcon } from '../icons';
+import { Icon, LibraryIcon, PdfIcon, FileIcon, GlobalSearchIcon, NoteIcon, HighlighterIcon, TextAlignLeftIcon, ExternalLinkIcon, TableIcon, ArrowUpRightIcon } from '../icons';
 const TOOLTIP_WIDTH = '250px';
 
 /**
@@ -51,6 +55,7 @@ interface CitationProps {
     dataResolvedCitationKey?: string;
     dataConsecutive?: boolean | string;
     dataAdjacent?: boolean | string;
+    dataFollowsCitation?: boolean | string;
     dataInvalidReason?: string;
     dataRawIdentity?: string;
     dataIdentityAttr?: string;
@@ -58,28 +63,208 @@ interface CitationProps {
     // Rendering options
     exportRendering?: boolean;
     children?: React.ReactNode;
+    /**
+     * An assembled citation, rendered without a tag or the thread's store, and
+     * the numeric marker its caller numbered it with.
+     */
+    citation?: CitationMetadata;
+    marker?: string;
 }
 
 /**
  * Wrap a host-rendered export citation: raw HTML, or a native citation span
  * carrying its serialized payload. Both hold HTML, e.g.
- * "(<span class="citation-item">Author, 2024</span>)".
+ * "(<span class="citation-item">Author, 2024</span>)". `spaced` sets it off
+ * from a citation written directly before it, so the two never run together.
  */
-function renderExportedCitation(exported: CitationExportRender): React.ReactElement {
+function renderExportedCitation(exported: CitationExportRender, spaced: boolean): React.ReactElement {
+    const space = spaced ? ' ' : null;
     if (exported.kind === 'html') {
-        return <span dangerouslySetInnerHTML={{ __html: exported.html }} />;
+        return <>{space}<span dangerouslySetInnerHTML={{ __html: exported.html }} /></>;
     }
     return (
-        <span
-            className="citation"
-            data-citation={exported.citationData}
-            dangerouslySetInnerHTML={{ __html: exported.html }}
-        />
+        <>
+            {space}
+            <span
+                className="citation"
+                data-citation={exported.citationData}
+                dangerouslySetInnerHTML={{ __html: exported.html }}
+            />
+        </>
     );
+}
+
+/**
+ * What a citation is and where its click leads, derived from its view model.
+ * Shared by the citation marker and by callers that draw their own anchor for
+ * an assembled citation (a table's page tags), so both navigate alike.
+ */
+export interface CitationTargetFlags {
+    isNoteCitation: boolean;
+    isAnnotationCitation: boolean;
+    isEpubCitation: boolean;
+    hasEpubSymbolicLocator: boolean;
+    isTextCitation: boolean;
+    isSnapshotCitation: boolean;
+    hasSnapshotSymbolicLocator: boolean;
+    hasBoundingBoxes: boolean;
+    /** A research table's cell or row: the click opens the table at it. */
+    isTableCitation: boolean;
+    /** A PDF or EPUB page-or-box locator: the click lands inside the document. */
+    hasLocator: boolean;
+    /** Whether alternate activation (reveal the cited work) changes anything. */
+    canRevealItem: boolean;
+}
+
+export function citationTargetFlags(vm: CitationViewModel): CitationTargetFlags {
+    const metadata = vm.metadata;
+    const isNoteCitation = metadata?.citation_type === 'note';
+    const isTableCitation = !!vm.table;
+    const isAnnotationCitation = metadata?.citation_type === 'annotation';
+    const contentKind = getContentKind(metadata);
+    const symbolic = getSymbolicLocation(metadata);
+    const isEpubCitation = contentKind === 'epub';
+    const hasEpubSymbolicLocator = isEpubCitation && symbolic?.content_kind === 'epub';
+    const isTextCitation = contentKind === 'text';
+    const isSnapshotCitation = contentKind === 'snapshot';
+    // Snapshots resolve a cited passage from the symbolic anchor/text, not pages
+    // (the reader is a continuous scroll view); any synthetic page on the wire is
+    // a coarse navigation hint only and is never shown.
+    const hasSnapshotSymbolicLocator = isSnapshotCitation && symbolic?.content_kind === 'snapshot';
+    const hasBoundingBoxes = !isNoteCitation && !isAnnotationCitation && !!metadata && getCitationBoundingBoxes(metadata).length > 0;
+    // PDF/EPUB page-or-box locator. Snapshots are excluded here: they carry a
+    // synthetic page that must not be presented as a PDF page locator.
+    const hasLocator = !isNoteCitation && !isAnnotationCitation && !isSnapshotCitation
+        && (vm.pages.length > 0 || hasBoundingBoxes || hasEpubSymbolicLocator);
+    // Alternate activation acts on the cited work rather than the cited passage.
+    // It stays inert wherever it would change nothing: an unmapped external
+    // reference and an external file have no library item behind them; a
+    // streaming or invalid citation has no click at all; and a plain
+    // locator-less item is already revealed in the library by an ordinary
+    // click. What is left is exactly the set whose click it redirects.
+    const defaultRevealsItem = !hasLocator
+        && !isTableCitation
+        && !isSnapshotCitation
+        && !isTextCitation
+        && !isNoteCitation
+        && !isAnnotationCitation;
+    const canRevealItem = !vm.isExternalFile
+        && (!vm.isExternal || !!vm.mappedZoteroItem)
+        && !!vm.effectiveItemKey
+        && !vm.isStreaming
+        && !vm.isInvalid
+        && !defaultRevealsItem;
+    return {
+        isNoteCitation,
+        isAnnotationCitation,
+        isEpubCitation,
+        hasEpubSymbolicLocator,
+        isTextCitation,
+        isSnapshotCitation,
+        hasSnapshotSymbolicLocator,
+        hasBoundingBoxes,
+        isTableCitation,
+        hasLocator,
+        canRevealItem,
+    };
+}
+
+/**
+ * Where citations rendered below open the cited document. A surface that lives
+ * in a tab provides `window`, so a click does not replace the surface itself;
+ * unset, the host decides.
+ */
+export const CitationReaderTargetContext = React.createContext<CitationReaderTarget | undefined>(undefined);
+
+/** The cited web page's URL, with a text fragment for the cited sentences. */
+function webPageUrl(vm: CitationViewModel): string | null {
+    const page = vm.webPage;
+    if (!page?.url) return null;
+    const sentences = (vm.metadata?.locations ?? []).map((location) => location.text);
+    return textFragmentUrl(page.url, sentences, { isPdf: page.isPdf });
+}
+
+/**
+ * Hand a ready citation to the host's activation: the cited passage, or the
+ * cited work when `alternate` asks for it and that changes anything.
+ */
+function activateCitationViewModel(
+    vm: CitationViewModel,
+    flags: CitationTargetFlags,
+    ownerDocument: Document,
+    alternate: boolean,
+    readerTarget: CitationReaderTarget | undefined,
+): void {
+    if (!vm.metadata || vm.isStreaming || vm.isInvalid) return;
+    const intent = flags.canRevealItem && alternate ? 'item' : 'passage';
+    // A web page opens in the browser at the cited sentences. They are
+    // sentences of Beaver's copy of the page, never a Zotero snapshot's, so a
+    // reader never opens; the alternate click reveals an imported page.
+    if (vm.webPage && intent === 'passage') {
+        const pageUrl = webPageUrl(vm);
+        if (pageUrl) getHost().navigation?.openExternalUrl(pageUrl);
+        return;
+    }
+    void getHost().navigation?.activateCitation({
+        metadata: vm.metadata,
+        intent,
+        ...(readerTarget ? { readerTarget } : {}),
+        isExternal: vm.isExternal,
+        isExternalFile: vm.isExternalFile,
+        externalFileKey: vm.externalFileKey,
+        externalSourceId: vm.externalSourceId,
+        hasMappedItem: !!vm.mappedZoteroItem,
+        effectiveLibraryID: vm.effectiveLibraryID,
+        effectiveItemKey: vm.effectiveItemKey,
+        effectiveLibraryRef: vm.effectiveLibraryRef,
+        previewText: vm.previewText,
+        ownerDocument,
+    });
+}
+
+/** An assembled citation's view model and its activation, for a caller-drawn anchor. */
+export interface CitationActivationHandle {
+    vm: CitationViewModel;
+    flags: CitationTargetFlags;
+    /** Whether the citation can be activated at all (ready, not invalid). */
+    ready: boolean;
+    /**
+     * Activate as the citation marker's own click does. Pass the click so the
+     * alternate-activation modifier is honoured; anything with an
+     * `ownerDocument` (an element) activates the passage.
+     */
+    activate(source: React.MouseEvent | { ownerDocument: Document }): void;
+}
+
+/**
+ * The click of the chat's `Citation` for an assembled citation whose anchor
+ * the caller draws itself: the same view model and the same host activation,
+ * so a table's page tag opens the passage exactly as a marker would.
+ */
+export function useCitationActivation(citation: CitationMetadata): CitationActivationHandle {
+    const props = React.useMemo(() => ({ citation }), [citation]);
+    const vm = useCitationViewModel(props);
+    const flags = citationTargetFlags(vm);
+    const ready = !!vm.metadata && !vm.isStreaming && !vm.isInvalid;
+    const readerTarget = React.useContext(CitationReaderTargetContext);
+    const activate = (source: React.MouseEvent | { ownerDocument: Document }) => {
+        if ('currentTarget' in source) {
+            source.preventDefault();
+            const target = source.currentTarget as Element;
+            const doc = target.ownerDocument;
+            activateCitationViewModel(vm, flags, doc, hasAlternateModifier(source, doc.defaultView?.navigator), readerTarget);
+            return;
+        }
+        activateCitationViewModel(vm, flags, source.ownerDocument, false, readerTarget);
+    };
+    return { vm, flags, ready, activate };
 }
 
 const Citation: React.FC<CitationProps> = (props) => {
     const { exportRendering = false } = props;
+    // Written directly after another citation (note export sets the two apart).
+    const followsCitation = props.dataFollowsCitation === true || props.dataFollowsCitation === 'true'
+        || props['data-follows-citation'] === 'true';
 
     // Derive the render-ready view model. This is client-agnostic: it reads only
     // self-contained citation metadata (citation v2) and shared atoms, with the
@@ -87,6 +272,7 @@ const Citation: React.FC<CitationProps> = (props) => {
     // citation host. Zotero data access below is confined to the click/export
     // paths, which are inherently host-specific.
     const vm = useCitationViewModel(props as Record<string, unknown>);
+    const readerTarget = React.useContext(CitationReaderTargetContext);
     const {
         metadata: citationMetadata,
         isExternal,
@@ -100,11 +286,13 @@ const Citation: React.FC<CitationProps> = (props) => {
         itemKey,
         requestedRef,
         externalSourceId,
+        webPage,
         mappedZoteroItem,
         effectiveLibraryID,
         effectiveItemKey,
         effectiveLibraryRef,
         consecutive,
+        adjacent,
         citation,
         formatted_citation,
         previewText,
@@ -128,7 +316,10 @@ const Citation: React.FC<CitationProps> = (props) => {
 
     // Get or assign numeric marker using base key (same item = same marker)
     // Uses markerKey (without sid/page) so all citations to the same item share a marker
-    const numericMarker = useCitationMarker(markerKey, exportRendering);
+    // A direct citation belongs to its caller (a table's evidence), which numbers
+    // it; it never takes a number from the thread's marker map.
+    const direct = props.citation !== undefined;
+    const numericMarker = useCitationMarker(direct ? '' : markerKey, exportRendering);
 
     // Whether the alternate-activation modifier is being held. Document-wide, so
     // every citation flips together and the hold reads as a mode.
@@ -153,12 +344,34 @@ const Citation: React.FC<CitationProps> = (props) => {
     } else {
         // Numeric markers should be stable and independent of citationMetadata.
         // If key is missing (invalid/malformed citation) or invalid, show placeholder.
-        displayText = (markerKey && !isInvalid) ? numericMarker : '?';
+        displayText = (markerKey && !isInvalid) ? (direct ? props.marker ?? '?' : numericMarker) : '?';
     }
 
     // Rendering for export to Zotero note (using CSL JSON for citations)
     if (exportRendering) {
+        // A citation that resolved to nothing gives a reader nothing to follow:
+        // leave it out, as Copy does, rather than export its raw id.
+        if (isInvalid) return null;
         displayText = authorYearFormat ? ` (${displayText})` : ` [${displayText}]`;
+
+        // A web page, in the library or not: a link to the page with its title
+        // and site. Its sentences are Beaver's copy of the page, not a Zotero item's.
+        const exportedPage = webPage ? webCitationExport(citationMetadata?.web_page) : null;
+        if (exportedPage) {
+            // Another passage of the page just cited, with nothing between: one citation.
+            if (consecutive && adjacent) return null;
+            return (
+                <span>
+                    {followsCitation ? ' (' : '('}
+                    <a href={exportedPage.url} target="_blank" rel="noopener noreferrer">{exportedPage.title}</a>
+                    {exportedPage.site ? `, ${exportedPage.site}` : ''}
+                    )
+                </span>
+            );
+        }
+        // A web page citation that names no page: its id means nothing to a
+        // reader, and Copy leaves it out too.
+        if (webPage) return null;
 
         // External works not in the library: a host-native citation when the
         // host can build one, otherwise a link to the work.
@@ -173,7 +386,7 @@ const Citation: React.FC<CitationProps> = (props) => {
                     requestedRef,
                 })
                 : null;
-            if (exportedReference) return renderExportedCitation(exportedReference);
+            if (exportedReference) return renderExportedCitation(exportedReference, followsCitation);
             const label = citation
                 || (externalReference ? formatExternalReferenceLabel(externalReference) : '')
                 || externalSourceId
@@ -216,6 +429,12 @@ const Citation: React.FC<CitationProps> = (props) => {
             return (<span>{`(${fileLabel}${locatorSuffix})`}</span>);
         }
 
+        // A table cell names no work a bibliography could format: it exports
+        // as its row's paper.
+        if (citationMetadata?.citation_type === 'table') {
+            return (<span>{` (${citation})`}</span>);
+        }
+
         // For library citations, delegate host-native formatting (CSL for
         // Zotero) to the host. The host returns formatted HTML; the wrapping
         // element shape stays here so this component owns all the JSX.
@@ -228,48 +447,27 @@ const Citation: React.FC<CitationProps> = (props) => {
             metadata: citationMetadata,
             pageLabelsByAttachmentId: labelsByAttachmentId,
         });
-        return exported ? renderExportedCitation(exported) : null;
+        return exported ? renderExportedCitation(exported, followsCitation) : null;
     }
 
     // Determine the CSS class based on citation type and state
-    const isNoteCitation = citationMetadata?.citation_type === 'note';
-    const isAnnotationCitation = citationMetadata?.citation_type === 'annotation';
-    const isEpubCitation = getContentKind(citationMetadata) === 'epub';
-    const hasEpubSymbolicLocator = isEpubCitation
-        && getSymbolicLocation(citationMetadata)?.content_kind === 'epub';
-    const isTextCitation = getContentKind(citationMetadata) === 'text';
-    const isSnapshotCitation = getContentKind(citationMetadata) === 'snapshot';
+    const flags = citationTargetFlags(vm);
+    const {
+        isNoteCitation,
+        isAnnotationCitation,
+        isEpubCitation,
+        isTextCitation,
+        isSnapshotCitation,
+        hasSnapshotSymbolicLocator,
+        hasBoundingBoxes,
+        isTableCitation,
+        hasLocator,
+        canRevealItem,
+    } = flags;
     const symbolicLocationForDisplay = getSymbolicLocation(citationMetadata);
     const textLineLocation = isTextCitation && symbolicLocationForDisplay?.content_kind === 'text'
         ? symbolicLocationForDisplay
         : undefined;
-    // Snapshots resolve a cited passage from the symbolic anchor/text, not pages
-    // (the reader is a continuous scroll view); any synthetic page on the wire is
-    // a coarse navigation hint only and is never shown.
-    const hasSnapshotSymbolicLocator = isSnapshotCitation
-        && symbolicLocationForDisplay?.content_kind === 'snapshot';
-    const hasBoundingBoxes = !isNoteCitation && !isAnnotationCitation && !!citationMetadata && getCitationBoundingBoxes(citationMetadata).length > 0;
-    // PDF/EPUB page-or-box locator. Snapshots are excluded here: they carry a
-    // synthetic page that must not be presented as a PDF page locator.
-    const hasLocator = !isNoteCitation && !isAnnotationCitation && !isSnapshotCitation
-        && (pages.length > 0 || hasBoundingBoxes || hasEpubSymbolicLocator);
-    // Alternate activation acts on the cited work rather than the cited passage.
-    // It stays inert wherever it would change nothing: an unmapped external
-    // reference and an external file have no library item behind them; a
-    // streaming or invalid citation has no click at all; and a plain
-    // locator-less item is already revealed in the library by an ordinary
-    // click. What is left is exactly the set whose click it redirects.
-    const defaultRevealsItem = !hasLocator
-        && !isSnapshotCitation
-        && !isTextCitation
-        && !isNoteCitation
-        && !isAnnotationCitation;
-    const canRevealItem = !isExternalFile
-        && (!isExternal || !!mappedZoteroItem)
-        && !!effectiveItemKey
-        && !isStreaming
-        && !isInvalid
-        && !defaultRevealsItem;
     const showItemInfo = isAlternate && canRevealItem;
 
     // Click handler — delegates all client-specific navigation to the host.
@@ -277,34 +475,26 @@ const Citation: React.FC<CitationProps> = (props) => {
     // only runs for "ready" citations where metadata is present.
     const handleClick = (e: React.MouseEvent) => {
         e.preventDefault();
-        if (!citationMetadata) return;
-        getHost().navigation?.activateCitation({
-            metadata: citationMetadata,
-            // Read the modifier off the click rather than the hover state, so
-            // the action always matches the key that was actually held down.
-            intent: (canRevealItem && hasAlternateModifier(e, e.currentTarget.ownerDocument.defaultView?.navigator))
-                ? 'item'
-                : 'passage',
-            isExternal,
-            isExternalFile,
-            externalFileKey,
-            externalSourceId,
-            hasMappedItem: !!mappedZoteroItem,
-            effectiveLibraryID,
-            effectiveItemKey,
-            effectiveLibraryRef,
-            previewText,
-            ownerDocument: e.currentTarget.ownerDocument,
-        });
+        // Read the modifier off the click rather than the hover state, so the
+        // action always matches the key that was actually held down.
+        activateCitationViewModel(
+            vm,
+            flags,
+            e.currentTarget.ownerDocument,
+            hasAlternateModifier(e, e.currentTarget.ownerDocument.defaultView?.navigator),
+            readerTarget,
+        );
     };
 
     // The locator style promises navigation to a place inside the document.
     // While the modifier is held the click reveals the work instead, so the
     // marker drops to the plain style — which is already exactly how a citation
-    // whose click reveals its item is drawn.
-    const citationClassBase = isExternal && !mappedZoteroItem
+    // whose click reveals its item is drawn. A web page keeps the external
+    // style once imported, since its click still opens the page in the
+    // browser, until the modifier turns the click into a reveal.
+    const citationClassBase = (isExternal && !mappedZoteroItem) || (webPage && !showItemInfo)
         ? "zotero-citation external-citation"
-        : (hasLocator || isAnnotationCitation || hasSnapshotSymbolicLocator) && !isExternalFile && !showItemInfo
+        : (hasLocator || isAnnotationCitation || hasSnapshotSymbolicLocator || isTableCitation) && !isExternalFile && !showItemInfo
         ? "zotero-citation with-locator"
         : "zotero-citation";
     const citationClass = isStreaming
@@ -332,11 +522,48 @@ const Citation: React.FC<CitationProps> = (props) => {
         </span>
     );
 
+    // A web page's preview reads like its row in web search results: the site's
+    // icon beside the title, which leads, and the site and date quietly below.
+    const pageHeader = webPage && !showItemInfo;
+    const pageSite = pageHeader ? webPageSiteName(webPage.site, webPage.url) : null;
+    const pageDate = pageHeader ? formatRegistryDate(webPage.published) : null;
+    const pageTitle = pageHeader ? webPage.title : null;
     const citationPreview = (
         <span className="block" style={{ overflow: 'hidden' }}>
             <span className="px-3 py-15 display-flex flex-row border-bottom-quinary gap-2">
-                <span className="font-color-primary text-sm" style={{ minWidth: 0, wordBreak: 'break-word', overflowWrap: 'anywhere' }}>
-                    {citation}
+                {pageHeader && (
+                    // One title line tall (the zero-width space takes the title's
+                    // line height), so the icon centers on the title's first line.
+                    <span className="text-sm display-flex items-center" style={{ flexShrink: 0, alignSelf: 'flex-start' }}>
+                        {'\u200b'}
+                        <SiteIcon icon={webPage.icon} isPdf={webPage.isPdf} />
+                    </span>
+                )}
+                <span className="display-flex flex-col gap-05 min-w-0">
+                    {/* A page's title names it better than its site and year; a long
+                        one is cut to two lines so the cited passage stays in view. */}
+                    <span
+                        className="font-color-primary text-sm"
+                        style={{
+                            minWidth: 0,
+                            wordBreak: 'break-word',
+                            overflowWrap: 'anywhere',
+                            ...(pageTitle ? { display: '-webkit-box', WebkitBoxOrient: 'vertical', WebkitLineClamp: 2, overflow: 'hidden' } : {}),
+                        }}
+                    >
+                        {pageTitle || citation}
+                    </span>
+                    {(pageSite || pageDate) && (
+                        // A long publisher name is cut; the date after it stays whole.
+                        <span className="display-flex flex-row text-sm font-color-secondary min-w-0">
+                            {pageSite && <span className="truncate min-w-0">{pageSite}</span>}
+                            {pageDate && (
+                                <span style={{ flexShrink: 0, whiteSpace: 'nowrap' }}>
+                                    {pageSite ? `\u00a0·\u00a0${pageDate}` : pageDate}
+                                </span>
+                            )}
+                        </span>
+                    )}
                 </span>
                 <span className="flex-1" />
                 {!showItemInfo && hasLocatorDisplay && (
@@ -375,6 +602,19 @@ const Citation: React.FC<CitationProps> = (props) => {
                         {previewText}
                     </span>
                 )}
+                {webPage ? (
+                    webPage.url && (
+                        <span className={`px-3 py-15 block ${showPreviewText ? 'border-top-quinary' : ''}`}>
+                            <span className="display-flex flex-row items-center gap-15">
+                                <Icon icon={ArrowUpRightIcon} className="font-color-secondary" style={{ flexShrink: 0 }} />
+                                <span className="text-sm font-color-secondary" style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                    {/* No highlight is promised: the browser finds the cited text only where the page shows it as written. */}
+                                    {webPage.isPdf ? 'Opens PDF in browser' : 'Opens page in browser'}
+                                </span>
+                            </span>
+                        </span>
+                    )
+                ) : (<>
                 {isExternal && !mappedZoteroItem && (
                     <span className={`px-3 py-15 block ${showPreviewText ? 'border-top-quinary' : ''}`}>
                         <span className="display-flex flex-row items-center gap-15">
@@ -449,7 +689,7 @@ const Citation: React.FC<CitationProps> = (props) => {
                         </span>
                     </span>
                 )}
-                {!hasLocator && !isSnapshotCitation && !isExternalFile && !isTextCitation && !isNoteCitation && !isAnnotationCitation && (!isExternal || !!mappedZoteroItem) && (
+                {!hasLocator && !isTableCitation && !isSnapshotCitation && !isExternalFile && !isTextCitation && !isNoteCitation && !isAnnotationCitation && (!isExternal || !!mappedZoteroItem) && (
                     <span className={`px-3 py-15 block ${showPreviewText ? 'border-top-quinary' : ''}`}>
                         <span className="display-flex flex-row items-center gap-15">
                             <Icon icon={LibraryIcon} className="font-color-secondary" />
@@ -459,10 +699,58 @@ const Citation: React.FC<CitationProps> = (props) => {
                         </span>
                     </span>
                 )}
+                </>)}
                 </>
             )}
         </span>
     )
+
+    // A table citation's tooltip: the table in the header, the cell's answer
+    // as it was when cited, and the paper and column it belongs to. From the
+    // citation alone.
+    const table = vm.table;
+    const tableCell = !!table?.column_header;
+    const tableText = !table
+        ? ''
+        : !tableCell
+        ? citation
+        : table.value ?? (table.provenance === 'user' ? 'Cleared by you' : 'No answer yet');
+    const tableSource = table && tableCell
+        ? [citation, table.column_header, table.value && table.provenance === 'user' ? 'Edited by you' : '']
+            .filter(Boolean)
+            .join(' · ')
+        : '';
+    const tablePreview = table ? (
+        <span className="block" style={{ overflow: 'hidden' }}>
+            <span className="px-3 py-15 display-flex flex-row items-center border-bottom-quinary gap-15">
+                <Icon icon={TableIcon} className="font-color-secondary" style={{ flexShrink: 0 }} />
+                <span className="font-color-primary text-sm" style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {table.title}
+                </span>
+            </span>
+            <span className="px-3 py-15 block">
+                <span
+                    className="font-color-primary text-sm"
+                    style={{ display: '-webkit-box', WebkitBoxOrient: 'vertical', WebkitLineClamp: 6, overflow: 'hidden', wordBreak: 'break-word', overflowWrap: 'anywhere' }}
+                >
+                    {tableText}
+                </span>
+                {tableSource && (
+                    <span className="block font-color-secondary text-xs mt-1" style={{ wordBreak: 'break-word' }}>
+                        {tableSource}
+                    </span>
+                )}
+            </span>
+            <span className="px-3 py-15 block border-top-quinary">
+                <span className="display-flex flex-row items-center gap-15">
+                    <Icon icon={ArrowUpRightIcon} className="font-color-secondary" />
+                    <span className="text-sm font-color-secondary">
+                        {tableCell ? 'Opens cell in table' : 'Opens row in table'}
+                    </span>
+                </span>
+            </span>
+        </span>
+    ) : null;
 
     // Return the citation with tooltip and click handler
     // - Streaming state: no tooltip (metadata not available yet)
@@ -487,7 +775,7 @@ const Citation: React.FC<CitationProps> = (props) => {
                 :
                     <Tooltip
                         content={previewText}
-                        customContent={citationPreview}
+                        customContent={tablePreview && !showItemInfo ? tablePreview : citationPreview}
                         contentKey={showItemInfo ? 'item' : 'passage'}
                         width={TOOLTIP_WIDTH}
                         padding={false}

@@ -11,6 +11,18 @@ export const CHAT_LINE_SPACING = {
 
 export type ChatLineSpacing = keyof typeof CHAT_LINE_SPACING;
 
+/**
+ * Whether the table tab's no-credits notice was dismissed, for good and in
+ * every window: the native observer projects the write back into each one.
+ */
+export const tableNoCreditsNoticeDismissedAtom = atom(
+    (get): boolean => {
+        get(preferencesRevisionAtom);
+        return !!getPref('tableNoCreditsNoticeDismissed');
+    },
+    () => setPref('tableNoCreditsNoticeDismissed', true),
+);
+
 /** Local display preference, projected into each window by the native observer. */
 export const chatLineSpacingAtom = atom(
     (get): ChatLineSpacing => {
@@ -19,4 +31,16 @@ export const chatLineSpacingAtom = atom(
         return value === 'relaxed' || value === 'spacious' ? value : 'standard';
     },
     (_get, _set, value: ChatLineSpacing) => setPref('chatLineSpacing', value),
+);
+
+/**
+ * Which plan-ending home card was dismissed, keyed by user and plan end date
+ * (see planEndingNoticeAtom). A later plan end shows the card again.
+ */
+export const planEndingNoticeDismissedAtom = atom(
+    (get): string => {
+        get(preferencesRevisionAtom);
+        return getPref('planEndingNoticeDismissed') || '';
+    },
+    (_get, _set, key: string) => setPref('planEndingNoticeDismissed', key),
 );

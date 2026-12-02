@@ -11,10 +11,6 @@ vi.mock('../../../react/store', () => ({
     },
 }));
 
-vi.mock('@beaver/agent-core/citations/atoms', () => ({
-    citationMapAtom: Symbol('citationMapAtom'),
-}));
-
 vi.mock('@beaver/agent-core/citations/externalReferences', () => ({
     externalReferenceItemMappingAtom: Symbol('externalReferenceItemMappingAtom'),
     externalReferenceMappingAtom: Symbol('externalReferenceMappingAtom'),
@@ -22,15 +18,6 @@ vi.mock('@beaver/agent-core/citations/externalReferences', () => ({
 
 vi.mock('../../../react/atoms/threads', () => ({
     currentThreadIdAtom,
-}));
-
-vi.mock('../../../react/utils/citationRenderers', () => ({
-    renderToHTML: vi.fn((content: string) => `<p>${content}</p>`),
-}));
-
-vi.mock('../../../react/utils/pageLabels', () => ({
-    preloadPageLabelsForCitations: vi.fn().mockResolvedValue({}),
-    preloadPageLabelsForContent: vi.fn().mockResolvedValue({}),
 }));
 
 vi.mock('../../../react/utils/noteActions', () => ({
@@ -50,6 +37,20 @@ vi.mock('../../../src/services/agentDataProvider/actions/resolveCreateNoteParent
 // out of this suite's import graph.
 vi.mock('../../../src/services/agentDataProvider/utils', () => ({
     getCollectionByIdOrName: vi.fn(),
+    checkLibraryExcluded: vi.fn(() => null),
+}));
+
+vi.mock('../../../src/utils/noteEditorIO', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('../../../src/utils/noteEditorIO')>()),
+    getLatestNoteHtml: vi.fn(() => '<div data-schema-version="9"><h1>Title</h1><p>Body</p></div>'),
+}));
+vi.mock('../../../src/utils/noteHtmlSimplifier', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('../../../src/utils/noteHtmlSimplifier')>()),
+    getOrSimplify: vi.fn(() => ({ simplified: '<h1>Title</h1>\n<p>Body</p>', metadata: { elements: new Map() }, isStale: false })),
+}));
+vi.mock('../../../src/utils/noteCitationExpand', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('../../../src/utils/noteCitationExpand')>()),
+    preloadNotePageLabels: vi.fn().mockResolvedValue({}),
 }));
 
 import { executeCreateNoteAction } from '../../../react/utils/createNoteActions';
@@ -158,6 +159,34 @@ describe('executeCreateNoteAction', () => {
             related_item_key: 'RELKEY',
             warning: 'fallback warning',
         });
+    });
+
+    it('renders the Markdown through the plugin exporter inside the queued write', async () => {
+        const writeActive: Array<string | null> = [];
+        (Zotero.Beaver as any).exporter.renderNoteMarkdown = vi.fn((content: string) => {
+            writeActive.push(Zotero.Beaver.mutations.getSnapshot().active);
+            return `<p>${content}</p>`;
+        });
+
+        await executeCreateNoteAction({ proposed_data: { title: 'Title', content: 'Body' } } as any, 'run-1');
+
+        expect((Zotero.Beaver as any).exporter.renderNoteMarkdown).toHaveBeenCalledExactlyOnceWith('<h1>Title</h1>\n\nBody', { directions: 'note' });
+        expect(writeActive).toEqual([expect.any(String)]);
+        expect(noteInstances[0].setNote.mock.calls[0][0]).toContain('<p><h1>Title</h1>\n\nBody</p>');
+    });
+
+    it('records the note as read_note shows it, as the socket path does', async () => {
+        const result = await executeCreateNoteAction({
+            proposed_data: {
+                title: 'Title',
+                content: 'Body',
+                library_id: 1,
+                parent_key: null,
+                collection_keys: [],
+            },
+        } as any, 'run-1');
+
+        expect(result).toMatchObject({ note_content: '<h1>Title</h1>\n<p>Body</p>' });
     });
 
     it('stages relation pre-save and mirrors it with skipDateModifiedUpdate', async () => {
@@ -361,3 +390,6 @@ describe('executeCreateNoteAction', () => {
 });
 
 beforeEach(installMutationInstance);
+beforeEach(() => {
+    (Zotero.Beaver as any).exporter = { renderNoteMarkdown: vi.fn((content: string) => `<p>${content}</p>`) };
+});

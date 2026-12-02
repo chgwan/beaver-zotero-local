@@ -1,10 +1,9 @@
 import * as duplicates from './duplicates/merge';
 import { executeRequest } from './agentDataProvider/handleAgentActionExecuteRequest';
 import { ensureReaderContentTypeForItem } from './attachmentContentType';
-import type { OperationContext } from './agentDataProvider/operationContext';
-import { hydrateOperationRendering } from './agentDataProvider/prepareOperationRendering';
 import * as tables from './artifacts/tableStore';
 import { handleArtifactRequestUncoordinated } from './artifacts/artifactProvider';
+import { applyUserCellEditUncoordinated, applyUserTableEditUncoordinated } from './artifacts/tableUserEdits';
 import * as imports from './itemImport/legacy';
 import { coordinateLibraryMutation, type MutationOptions } from './libraryMutations';
 import * as createAnnotations from './manualActions/createAnnotationsActions';
@@ -37,6 +36,7 @@ const operations = {
     executeImportItemAction: importItem.executeImportItemAction,
     undoImportItemAction: importItem.undoImportItemAction,
     executeImportItemActions: importItem.executeImportItemActions,
+    importExternalReference: importItem.importExternalReference,
     undoImportItemActions: importItem.undoImportItemActions,
     executeCreateNoteAction: createNote.executeCreateNoteAction,
     undoCreateNoteAction: createNote.undoCreateNoteAction,
@@ -61,8 +61,15 @@ const operations = {
     executeEditAnnotationsAction: editAnnotations.executeEditAnnotationsAction,
     undoEditAnnotationsAction: editAnnotations.undoEditAnnotationsAction,
     table_createTable: tables.createTableUncoordinated,
+    table_createTableFromRequest: tables.createTableFromRequestUncoordinated,
+    table_applyTableEdit: tables.applyTableEditUncoordinated,
+    table_applyUserEdit: applyUserTableEditUncoordinated,
+    table_applyUserCellEdit: applyUserCellEditUncoordinated,
+    table_undoTableEdit: tables.undoTableEditUncoordinated,
     table_writeTable: tables.writeTableUncoordinated,
     table_editTable: tables.editTableUncoordinated,
+    table_editTableSession: tables.editTableSessionUncoordinated,
+    table_renderTableIfStale: tables.renderTableIfStaleUncoordinated,
     table_openTable: tables.openTableUncoordinated,
     table_restoreShadowVersion: tables.restoreShadowVersionUncoordinated,
     table_revertTable: tables.revertTableUncoordinated,
@@ -79,14 +86,6 @@ export class LibraryOperations {
     run<K extends LibraryOperationName>(
         name: K, args: Parameters<LibraryOperationMap[K]>, options?: MutationOptions,
     ): ReturnType<LibraryOperationMap[K]> {
-        const ownedArgs: any[] = [...args];
-        if (name === 'executeRequest') {
-            ownedArgs[0] = { ...ownedArgs[0], operation: hydrateOperationRendering(ownedArgs[0].operation) };
-        } else if (name === 'executeCreateNoteAction') {
-            ownedArgs[2] = hydrateOperationRendering(ownedArgs[2] as OperationContext);
-        } else if (name === 'executeEditNoteAction' || name === 'executeEditNoteBatchAction' || name === 'undoEditNoteAction') {
-            ownedArgs[1] = hydrateOperationRendering(ownedArgs[1] as OperationContext);
-        }
-        return coordinateLibraryMutation(() => (operations[name] as (...values: any[]) => Promise<any>)(...ownedArgs), options) as ReturnType<LibraryOperationMap[K]>;
+        return coordinateLibraryMutation(() => (operations[name] as (...values: any[]) => Promise<any>)(...args), options) as ReturnType<LibraryOperationMap[K]>;
     }
 }

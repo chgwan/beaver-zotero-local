@@ -13,13 +13,11 @@ import { ZoteroItemReference } from '@beaver/agent-core/types/zotero';
 import { safeStub, serializeAttachmentStub, serializeItemStub } from '../../../src/utils/zoteroSerializers';
 import { libraryRefForLibraryID } from '../../../src/utils/libraryIdentity';
 import { isTableAttachment, loadTableItemFields } from '../../../src/services/artifacts/tableItemIdentity';
-import { isTableChatEnabled } from '../../../src/services/tableCapability';
 
 /** Validate the embedded table and current access before creating a submitted reference. */
 export async function toValidatedMessageAttachment(item: Zotero.Item): Promise<MessageAttachment | null> {
     if (item.isAttachment() && item.attachmentContentType === 'text/html') await loadTableItemFields([item]);
     if (!isTableAttachment(item)) return toMessageAttachment(item);
-    if (!isTableChatEnabled()) throw new Error('Table chat is not enabled in this build.');
     const libraryRef = libraryRefForLibraryID(item.libraryID);
     if (!libraryRef) throw new Error('Table library unavailable.');
     const key = `${libraryRef}-${item.key}`;
@@ -130,15 +128,22 @@ export function externalFileRecordToAttachment(record: ExternalFileRecord): Exte
 }
 
 /**
- * Fills optional display stubs on legacy message attachments from a loaded item.
+ * A legacy message attachment with its missing display stubs filled from a
+ * loaded item: a copy, or `att` itself when it lacks none.
  */
-export function enrichMessageAttachmentStub(att: MessageAttachment, item: Zotero.Item): void {
+export function enrichMessageAttachmentStub(att: MessageAttachment, item: Zotero.Item): MessageAttachment {
     if (att.type === "item") {
-        if (!att.item) att.item = safeStub(() => serializeItemStub(item));
-    } else if (att.type === "source") {
-        if (!att.attachment) att.attachment = safeStub(() => serializeAttachmentStub(item));
-        if (!att.parent_item) {
-            att.parent_item = safeStub(() => item.parentItem ? serializeItemStub(item.parentItem) : undefined);
-        }
+        if (att.item) return att;
+        return { ...att, item: safeStub(() => serializeItemStub(item)) };
     }
+    if (att.type === "source") {
+        if (att.attachment && att.parent_item) return att;
+        return {
+            ...att,
+            attachment: att.attachment ?? safeStub(() => serializeAttachmentStub(item)),
+            parent_item: att.parent_item
+                ?? safeStub(() => item.parentItem ? serializeItemStub(item.parentItem) : undefined),
+        };
+    }
+    return att;
 }

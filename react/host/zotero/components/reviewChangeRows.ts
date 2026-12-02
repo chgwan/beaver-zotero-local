@@ -1,6 +1,7 @@
-import type { AgentAction } from '@beaver/agent-core/agents/agentActionTypes';
+import { isUnconfirmedAction, type AgentAction } from '@beaver/agent-core/agents/agentActionTypes';
 import { textAnnotationStyle } from '@beaver/agent-core/types/agentActions/createAnnotations';
-import { getActionToolGroup } from '../../../atoms/runApprovalPolicy';
+import { getActionToolGroup } from '../../../../src/services/agentRuns/runApprovalPolicy';
+import { isStaleProposal } from '../../../../src/services/manualActions/staleProposal';
 
 /** A tool call the changes card lists, with all of its actions. */
 export interface ReviewRow {
@@ -274,19 +275,6 @@ export function pendingNoteChanges(summaries: NoteEditSummary[], target: OpenNot
 }
 
 /**
- * Header of an edited-note row: "Edited Note" and "3 changes, 1 pending".
- * Counts the edits to this one note, where the changes card counts notes.
- */
-export function getEditedNoteHeading(summary: NoteEditSummary): { label: string; detail: string } {
-    const { appliedChanges: applied, pendingChanges: pending } = summary;
-    if (applied === 0) return { label: 'Note Edits', detail: `${plural(pending, 'change')} pending` };
-    return {
-        label: 'Edited Note',
-        detail: pending > 0 ? `${plural(applied, 'change')}, ${pending} pending` : plural(applied, 'change'),
-    };
-}
-
-/**
  * Types the shared executor has no apply path for, all of them retired: the
  * per-annotation types, and `zotero_note` from before note creation moved to
  * the `create_note` tool. Threads still hold their records, and a row here
@@ -543,25 +531,7 @@ function countUnits(actions: AgentAction[]): number {
     return units;
 }
 
-/**
- * `error_details.outcome` when the backend closed an action out without an
- * answer from Zotero: the change was sent and the plugin stopped responding
- * before it reported what happened.
- */
-const UNCONFIRMED_OUTCOME = 'unconfirmed';
-
-/**
- * True when an errored action's effect on the library is unknown, rather than
- * known to have failed or known to have landed.
- *
- * Only the backend can tell these apart — it knows whether the plugin ever
- * received the request — so it says so explicitly instead of leaving the
- * client to read it out of `result_data`, which is absent both for a change
- * that never ran and for one whose outcome never came back.
- */
-export function isUnconfirmedAction(action: AgentAction): boolean {
-    return action.status === 'error' && action.error_details?.outcome === UNCONFIRMED_OUTCOME;
-}
+export { isUnconfirmedAction };
 
 /** The card's heading names the surface; its trail carries all of the state. */
 const CHANGES_CARD_LEAD = 'Library changes';
@@ -603,8 +573,15 @@ export function getChangesCardHeading(rows: ReviewRow[]): { lead: string; trail?
             label: (count: number) => `${count} unconfirmed`,
         },
         {
+            // Refused because the library changed since the proposal: nothing
+            // was written, and the row offers "Apply anyway".
+            key: 'stale',
+            actions: settledErrors.filter(isStaleProposal),
+            label: (count: number) => `${count} changed since proposed`,
+        },
+        {
             key: 'failed',
-            actions: settledErrors.filter((action) => action.result_data == null),
+            actions: settledErrors.filter((action) => action.result_data == null && !isStaleProposal(action)),
             label: (count: number) => `${count} failed`,
         },
         {

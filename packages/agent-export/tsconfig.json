@@ -41,6 +41,7 @@
     "./src/parse/markdown.ts",
     "./src/citations/citationTargets.ts",
     "./src/citations/externalCsl.ts",
+    "./src/citations/webPages.ts",
     "./src/citations/inlineHtml.ts",
     "./src/citations/noteIndices.ts",
     "./src/citations/citationNotes.ts",
@@ -53,6 +54,7 @@
     "./src/markdown/writeMarkdown.ts",
     "./src/latex/writeLatex.ts",
     "./src/latex/escape.ts",
+    "./src/xlsx/writeXlsx.ts",
     "./src/page.ts",
     "./src/links.ts",
     "./src/note/parseNoteDoc.ts",
@@ -65,6 +67,13 @@
     "./src/activity.ts",
     "./src/math/latexToOmml.ts",
     "./src/math/mathmlToOmml.ts",
-    "./src/math/xml.ts"
+    "./src/math/xml.ts",
+    "./src/render/noteHtml.ts",
+    "./src/render/markdownPipeline.ts",
+    "./src/render/reactStaticMarkup.ts",
+    "./src/render/partialContent.ts",
+    "./src/render/legacyNoteTags.ts",
+    "./src/render/hast.ts",
+    "./src/render/textDirection.ts"
   ]
 }

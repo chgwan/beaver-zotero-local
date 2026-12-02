@@ -8,10 +8,21 @@ const mocks = vi.hoisted(() => ({
     locateImportFile: vi.fn(),
     recognizeFile: vi.fn(),
     findExistingItems: vi.fn(),
+    downloadPdfLink: vi.fn(),
+    keepResolvedPdf: vi.fn(),
+    discardDownloadedFile: vi.fn(),
 }));
 
 vi.mock('../../../src/services/itemImport/resolveIdentifier', () => ({ translateIdentifier: mocks.translateIdentifier }));
-vi.mock('../../../src/services/itemImport/resolveUrl', () => ({ translateUrl: mocks.translateUrl }));
+vi.mock('../../../src/services/itemImport/resolveUrl', () => ({
+    translateUrl: mocks.translateUrl,
+}));
+vi.mock('../../../src/services/itemImport/pdfLinkImport', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('../../../src/services/itemImport/pdfLinkImport')>()),
+    downloadPdfLink: mocks.downloadPdfLink,
+    keepResolvedPdf: mocks.keepResolvedPdf,
+}));
+vi.mock('../../../src/services/pdfAttachmentFetch', () => ({ discardDownloadedFile: mocks.discardDownloadedFile }));
 vi.mock('../../../src/services/itemImport/recognizeFile', () => ({
     locateImportFile: mocks.locateImportFile,
     recognizeFile: mocks.recognizeFile,
@@ -22,7 +33,7 @@ vi.mock('../../../src/services/itemImport/duplicates', () => ({
 }));
 
 import type { ImportItemSpec } from '@beaver/agent-core/types/itemImport';
-import { resolveImportItems } from '../../../src/services/itemImport/resolve';
+import { fillFromFallback, resolveImportItems } from '../../../src/services/itemImport/resolve';
 
 /** Zotero round trip that keeps every field, which is all these dispatch tests need. */
 class PassthroughItem {
@@ -455,3 +466,220 @@ describe('resolveImportItems duplicate check', () => {
         expect(mocks.findExistingItems).not.toHaveBeenCalled();
     });
 });
+
+describe('fillFromFallback', () => {
+    it('fills an empty abstract and language but never overwrites what the translator set', () => {
+        const item: any = { itemType: 'journalArticle', abstractNote: '', language: 'de' };
+        fillFromFallback(item, { itemType: 'journalArticle', abstractNote: 'From the record', language: 'en' });
+        expect(item).toMatchObject({ abstractNote: 'From the record', language: 'de' });
+    });
+
+    it('takes the recognizer language when the fallback has none', () => {
+        const item: any = { itemType: 'journalArticle' };
+        fillFromFallback(item, undefined, 'fr');
+        expect(item.language).toBe('fr');
+    });
+
+    it('gives a book section without authors the record\'s creators', () => {
+        const item: any = { itemType: 'bookSection', creators: [{ creatorType: 'editor', lastName: 'Ed' }] };
+        fillFromFallback(item, { itemType: 'bookSection', creators: [{ creatorType: 'author', lastName: 'Lee', firstName: 'Min' }] });
+        expect(item.creators).toEqual([
+            { creatorType: 'author', lastName: 'Lee', firstName: 'Min' },
+            { creatorType: 'editor', lastName: 'Ed' },
+        ]);
+        const withAuthor: any = { itemType: 'bookSection', creators: [{ lastName: 'Own' }] };
+        fillFromFallback(withAuthor, { itemType: 'bookSection', creators: [{ creatorType: 'author', lastName: 'Lee' }] });
+        expect(withAuthor.creators).toEqual([{ lastName: 'Own' }]);
+    });
+
+    it('adds only the record\'s authors to a book section, not its editors again', () => {
+        const editor = { creatorType: 'editor', lastName: 'Ed' };
+        const item: any = { itemType: 'bookSection', creators: [editor] };
+        fillFromFallback(item, { itemType: 'bookSection', creators: [{ creatorType: 'author', lastName: 'Lee' }, editor] });
+        expect(item.creators).toEqual([{ creatorType: 'author', lastName: 'Lee' }, editor]);
+    });
+
+    it('keeps the record\'s PubMed id in Extra unless the translator wrote one', () => {
+        const item: any = { itemType: 'journalArticle', extra: 'Publisher: X' };
+        fillFromFallback(item, { itemType: 'journalArticle', extra: 'PMID: 41234567\nPMCID: PMC1' });
+        expect(item.extra).toBe('Publisher: X\nPMID: 41234567');
+        const zotero11: any = { itemType: 'journalArticle', PMID: '41234567' };
+        fillFromFallback(zotero11, { itemType: 'journalArticle', extra: 'PMID: 41234567' });
+        expect(zotero11.extra).toBeUndefined();
+        const translated: any = { itemType: 'journalArticle', extra: 'PMID: 41234567' };
+        fillFromFallback(translated, { itemType: 'journalArticle', extra: 'PMID: 41234567' });
+        expect(translated.extra).toBe('PMID: 41234567');
+    });
+
+    it('keeps a trial\'s registry URL and report number', () => {
+        const trial = { itemType: 'report', url: 'https://clinicaltrials.gov/study/NCT03548935', reportNumber: 'NCT03548935', institution: 'clinicaltrials.gov' };
+        const item: any = { itemType: 'report', title: 'T' };
+        fillFromFallback(item, trial);
+        expect(item).toMatchObject({ url: trial.url, reportNumber: 'NCT03548935' });
+        const other: any = { itemType: 'journalArticle', title: 'T' };
+        fillFromFallback(other, trial);
+        expect(other.reportNumber).toBeUndefined();
+    });
+});
+
+describe('resolveImportItems PDF links', () => {
+    const PDF = 'https://www.nber.org/system/files/working_papers/w31161/w31161.pdf';
+    const webSource = { kind: 'external' as const, input: 'web-QWZYI6PP5E', provider: 'exa', external_id: 'web-QWZYI6PP5E' };
+    const report = { itemType: 'report', title: 'April 2023, revised November 2023', url: PDF };
+    const download = { directory: '/tmp/d', path: '/tmp/d/file.pdf', url: PDF, mimeType: 'application/pdf' };
+
+    beforeEach(() => {
+        mocks.downloadPdfLink.mockResolvedValue({ ok: true, file: download, filename: 'w31161.pdf', size: 1000 });
+    });
+
+    it('downloads a PDF link without loading it as a page, identifies it and keeps the download for the write', async () => {
+        mocks.recognizeFile.mockResolvedValue({ kind: 'identifiers', identifiers: [{ type: 'doi', value: '10.3386/w31161' }], hints: { language: 'en' } });
+        mocks.translateIdentifier.mockResolvedValue({ ok: true, json: { itemType: 'report', title: 'Real title', creators: [{ lastName: 'Doe' }] }, translator: 'DOI', attachments: [] });
+
+        const [result] = await resolveImportItems([{ key: 'a', source: webSource, url: PDF, fallback_item: report }], base);
+
+        expect(mocks.translateUrl).not.toHaveBeenCalled();
+        expect(mocks.recognizeFile.mock.calls[0][0]).toMatchObject({ path: '/tmp/d/file.pdf', filename: 'w31161.pdf', mimeType: 'application/pdf' });
+        expect(result).toMatchObject({
+            status: 'resolved',
+            method: 'recognizer',
+            // The link names the item, so a later library check by URL finds it.
+            item: { title: 'Real title', url: PDF },
+            attachment_urls: [{ url: PDF, mime_type: 'application/pdf' }],
+        });
+        expect(result.file).toBeUndefined();
+        expect(result.snapshot_url).toBeUndefined();
+        expect(mocks.keepResolvedPdf).toHaveBeenCalledWith(PDF, download);
+    });
+
+    it('keeps the search result as fallback and the download when the PDF is not recognized', async () => {
+        mocks.recognizeFile.mockResolvedValue({ kind: 'error', code: 'unrecognized_file', message: 'Zotero could not identify w31161.pdf.' });
+
+        const [result] = await resolveImportItems([{ key: 'a', source: webSource, url: PDF, fallback_item: report }], base);
+
+        expect(result).toMatchObject({ status: 'resolved', method: 'fallback_metadata', item: { itemType: 'report' } });
+        expect(result.warnings?.[0]).toMatch(/^PDF not identified \(Zotero could not identify w31161\.pdf\.\); using the search result's metadata$/);
+        expect(mocks.keepResolvedPdf).toHaveBeenCalledWith(PDF, download);
+    });
+
+    it('falls back with the download failure when the PDF cannot be downloaded', async () => {
+        mocks.downloadPdfLink.mockResolvedValue({ ok: false, code: 'blocked', message: 'The site refused automated access (HTTP 403).' });
+
+        const [result] = await resolveImportItems([{ key: 'a', source: webSource, url: PDF, fallback_item: report }], base);
+
+        expect(result).toMatchObject({ status: 'resolved', method: 'fallback_metadata' });
+        expect(result.warnings?.[0]).toMatch(/^PDF download failed \(The site refused/);
+        expect(mocks.recognizeFile).not.toHaveBeenCalled();
+    });
+
+    it('takes the PDF route when a link without .pdf turns out to be a file download', async () => {
+        const link = 'https://iris.who.int/server/api/core/bitstreams/0f3b/content';
+        mocks.translateUrl.mockResolvedValue({ ok: false, code: 'file_download', message: 'The page could not be loaded (it may be a file download rather than a web page).' });
+        mocks.recognizeFile.mockResolvedValue({ kind: 'item', json: { itemType: 'report', title: 'WHO report' }, translator: 'Zotero recognizer', hints: {} });
+
+        const [result] = await resolveImportItems([{ key: 'a', source: webSource, url: link, fallback_item: { itemType: 'webpage', title: 'x', url: link } }], base);
+
+        expect(mocks.downloadPdfLink).toHaveBeenCalledWith(link, expect.any(Number));
+        expect(result).toMatchObject({ status: 'resolved', method: 'recognizer', item: { title: 'WHO report' } });
+        expect(mocks.keepResolvedPdf).toHaveBeenCalledWith(link, download);
+    });
+
+    it('saves an unidentified PDF behind a repository link as a document with its PDF, not a web page', async () => {
+        const link = 'https://iris.who.int/server/api/core/bitstreams/0f3b/content';
+        mocks.translateUrl.mockResolvedValue({ ok: false, code: 'file_download', message: 'The page could not be loaded.' });
+        mocks.recognizeFile.mockResolvedValue({ kind: 'error', code: 'unrecognized_file', message: 'Zotero could not identify content.pdf.' });
+
+        const [result] = await resolveImportItems([{ key: 'a', source: webSource, url: link, fallback_item: { itemType: 'webpage', title: 'WHO report', url: link } }], base);
+
+        expect(result).toMatchObject({
+            status: 'resolved',
+            method: 'fallback_metadata',
+            item: { itemType: 'report', title: 'WHO report' },
+            attachment_urls: [{ url: link, mime_type: 'application/pdf' }],
+        });
+    });
+
+    it('translates a .pdf link as a page when the server sends a page', async () => {
+        mocks.downloadPdfLink.mockResolvedValue({ ok: false, code: 'not_pdf', message: 'The link is not a PDF.' });
+        mocks.translateUrl.mockResolvedValue({ ok: true, json: { itemType: 'webpage', title: 'Landing' }, translator: 'Embedded Metadata', attachments: [], pageUrl: PDF });
+
+        const [result] = await resolveImportItems([{ key: 'a', source: webSource, url: PDF, fallback_item: report }], base);
+
+        expect(result).toMatchObject({ status: 'resolved', method: 'web_translator', item: { title: 'Landing' }, snapshot_url: PDF });
+    });
+
+    it('names the fallback of a PDF link the user gave after the file, not a search result', async () => {
+        mocks.recognizeFile.mockResolvedValue({ kind: 'error', code: 'unrecognized_file', message: 'Zotero could not identify w31161.pdf.' });
+
+        const [result] = await resolveImportItems([{
+            key: 'a', source: { kind: 'url', input: PDF, url: PDF }, url: PDF,
+            fallback_item: { itemType: 'report', title: 'w31161', url: PDF },
+        }], base);
+
+        expect(result).toMatchObject({ method: 'fallback_metadata', item: { title: 'w31161' }, attachment_urls: [{ url: PDF }] });
+        expect(result.warnings?.[0]).toMatch(/; named after the file$/);
+    });
+
+    it('names an unidentified PDF the user gave after its downloaded file', async () => {
+        const link = 'https://iris.who.int/server/api/core/bitstreams/0f3b/content';
+        mocks.translateUrl.mockResolvedValue({ ok: false, code: 'file_download', message: 'The page could not be loaded.' });
+        mocks.downloadPdfLink.mockResolvedValue({ ok: true, file: download, filename: 'WHO-report-2024.pdf', size: 1000 });
+        mocks.recognizeFile.mockResolvedValue({ kind: 'error', code: 'no_text', message: 'WHO-report-2024.pdf has no text layer.' });
+
+        const [result] = await resolveImportItems([{ key: 'a', source: { kind: 'url', input: link, url: link }, url: link }], base);
+
+        expect(result).toMatchObject({
+            status: 'resolved', method: 'fallback_metadata',
+            item: { itemType: 'report', title: 'WHO-report-2024', url: link },
+            attachment_urls: [{ url: link }],
+        });
+        expect(result.warnings?.[0]).toMatch(/^PDF not identified .*; named after the file$/);
+    });
+
+    it('keeps a PDF link the user gave whose download may pass later, to fetch it again', async () => {
+        mocks.downloadPdfLink.mockResolvedValue({ ok: false, code: 'timeout', message: 'Downloading the file took too long.' });
+
+        const [result] = await resolveImportItems([{ key: 'a', source: { kind: 'url', input: PDF, url: PDF }, url: PDF }], base);
+
+        expect(result).toMatchObject({
+            status: 'resolved',
+            item: { itemType: 'report', title: 'w31161', url: PDF },
+            attachment_urls: [{ url: PDF, mime_type: 'application/pdf' }],
+        });
+        expect(result.warnings?.[0]).toMatch(/^PDF download failed/);
+    });
+
+    it.each([
+        ['url_not_allowed', 'Local and private-network addresses cannot be imported.'],
+        ['not_found', 'The file does not exist (HTTP 404).'],
+    ])('fails a PDF link the user gave when %s, which trying again would not change', async (code, message) => {
+        mocks.downloadPdfLink.mockResolvedValue({ ok: false, code, message });
+        const [result] = await resolveImportItems([{ key: 'a', source: { kind: 'url', input: PDF, url: PDF }, url: PDF }], base);
+        expect(result).toMatchObject({ status: 'failed', error: { code, message } });
+    });
+
+    it('identifies the file given with a link that did not load', async () => {
+        mocks.locateImportFile.mockResolvedValue(located());
+        mocks.translateUrl.mockResolvedValue({ ok: false, code: 'blocked', message: 'bot check' });
+        mocks.recognizeFile.mockResolvedValue({ kind: 'item', json: { itemType: 'report', title: 'From the file' }, translator: 'Zotero recognizer', hints: {} });
+
+        const [result] = await resolveImportItems([{
+            key: 'a', source: { kind: 'url', input: PDF, url: PDF }, url: PDF, file: { path: '/home/u/papers/a.pdf' },
+        }], base);
+
+        expect(result).toMatchObject({ status: 'resolved', method: 'recognizer', item: { title: 'From the file' }, file: { path: '/home/u/papers/a.pdf' } });
+        expect(mocks.downloadPdfLink).not.toHaveBeenCalled();
+        expect(result.warnings?.[0]).toMatch(/^page lookup failed \(bot check\); identified from the attached file$/);
+    });
+
+    it('fails a link that did not load as a page and whose download failed', async () => {
+        const link = 'https://iris.who.int/server/api/core/bitstreams/0f3b/content';
+        mocks.translateUrl.mockResolvedValue({ ok: false, code: 'file_download', message: 'The page could not be loaded.' });
+        mocks.downloadPdfLink.mockResolvedValue({ ok: false, code: 'timeout', message: 'Downloading the file took too long.' });
+
+        const [result] = await resolveImportItems([{ key: 'a', source: { kind: 'url', input: link, url: link }, url: link }], base);
+
+        expect(result).toMatchObject({ status: 'failed', error: { code: 'timeout', message: 'The page could not be loaded.' } });
+    });
+});
+

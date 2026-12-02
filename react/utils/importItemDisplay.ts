@@ -5,8 +5,14 @@
  */
 
 import type { ExternalReference } from '@beaver/agent-core/types/externalReferences';
+import { supplierForExternalId } from '@beaver/agent-core/citations/externalRecords';
+import { externalSourceLabel } from '@beaver/agent-core/citations/externalRecordDisplay';
+import { urlNamesPdf } from '@beaver/agent-core/identity/webPages';
 import {
+    fallbackLookup,
+    type FallbackLookup,
     importItemDisplayJson,
+    itemJsonPmid,
     itemJsonDisplay,
     type ImportItemProposedData,
     type ZoteroItemJson,
@@ -27,12 +33,6 @@ const IDENTIFIER_LABEL: Record<string, string> = {
     pmcid: 'PubMed Central',
 };
 
-const PROVIDER_LABEL: Record<string, string> = {
-    openalex: 'OpenAlex',
-    openlibrary: 'Open Library',
-    exa: 'Exa',
-};
-
 const ENRICHMENT_PROVIDER_LABEL: Record<string, string> = {
     openalex: 'OpenAlex',
     search_result: 'the search result',
@@ -44,6 +44,23 @@ const FIELD_LABEL: Record<string, string> = {
     language: 'Language',
 };
 
+/** Why an item kept the search result's metadata: a page or PDF link names no identifier to look up. */
+function fallbackReason(data: ImportItemProposedData): string {
+    const identifier = data.source?.identifier ?? data.pending_resolution?.identifier;
+    const url = data.pending_resolution?.url ?? data.source?.url;
+    const lookup = fallbackLookup(data.warnings) ?? (identifier || !url ? null : urlNamesPdf(url) ? 'pdf' : 'page');
+    // A link the user gave has no search result: its fallback is named after the file.
+    const origin = data.source?.kind === 'url' ? 'named after the file' : 'from the search result';
+    return `${lookup ? FALLBACK_TOOLTIP[lookup] : 'Lookup failed'}; ${origin}`;
+}
+
+const FALLBACK_TOOLTIP: Record<FallbackLookup, string> = {
+    identifier: 'Lookup failed',
+    page: 'The page could not be loaded',
+    pdf_download: 'The PDF could not be downloaded',
+    pdf: 'The PDF could not be identified',
+};
+
 /** Where an item's metadata came from, as a short badge. Model-written metadata has none. */
 export function importSourceBadge(data: ImportItemProposedData | undefined): SourceBadge | null {
     if (!data) return null;
@@ -52,7 +69,7 @@ export function importSourceBadge(data: ImportItemProposedData | undefined): Sou
     const translatorTip = translator ? `Translator: ${translator}` : undefined;
     if (method === 'model_metadata') return null;
     if (method === 'fallback_metadata') {
-        return { label: 'Partial metadata', caution: true, tooltip: 'Lookup failed; from the search result' };
+        return { label: 'Partial metadata', caution: true, tooltip: fallbackReason(data) };
     }
     if (method === 'recognizer') {
         return { label: 'Identified from file', caution: false, tooltip: translatorTip };
@@ -62,7 +79,7 @@ export function importSourceBadge(data: ImportItemProposedData | undefined): Sou
     }
     const source = data.source;
     if (source?.kind === 'external' && source.provider) {
-        return { label: `via ${PROVIDER_LABEL[source.provider] ?? source.provider}`, caution: false, tooltip: translatorTip };
+        return { label: `via ${externalSourceLabel(source.provider)}`, caution: false, tooltip: translatorTip };
     }
     const identifierType = source?.identifier?.type ?? data.pending_resolution?.identifier?.type;
     if (identifierType) {
@@ -83,7 +100,7 @@ export function importSourceDetail(data: ImportItemProposedData | undefined): st
     if (identifier) return `${IDENTIFIER_LABEL[identifier.type] ?? identifier.type} ${identifier.value}`;
     if (source?.kind === 'url' && (source.url || data.pending_resolution?.url)) return source.url ?? data.pending_resolution!.url!;
     if (source?.kind === 'external' && source.provider) {
-        const provider = PROVIDER_LABEL[source.provider] ?? source.provider;
+        const provider = externalSourceLabel(source.provider);
         return source.external_id ? `${provider} search result ${source.external_id}` : `${provider} search result`;
     }
     if (data.resolution?.method === 'recognizer') return 'Identified from the attached file';
@@ -121,11 +138,21 @@ export function importActionReference(
     const json = importItemDisplayJson(data);
     const display = json ? itemJsonDisplay(json) : undefined;
     const doi = display?.doi;
+    const sourceId = externalId ?? data.source?.input ?? '';
+    const pmid = itemJsonPmid(json);
+    const fields: Record<string, string> = {};
+    for (const name of ['reportNumber', 'reportType', 'institution']) {
+        const value = json?.[name];
+        if (typeof value === 'string' && value.trim()) fields[name] = value.trim();
+    }
     return {
-        source: 'openalex',
-        source_id: externalId ?? data.source?.input ?? '',
+        source: data.source?.provider ?? supplierForExternalId(sourceId) ?? '',
+        source_id: sourceId,
         title: display?.title,
         authors: creatorNames(json),
+        ...(json?.creators ? { creators: json.creators } : {}),
+        ...(json?.itemType ? { item_type: json.itemType } : {}),
+        ...(Object.keys(fields).length ? { zotero_fields: fields } : {}),
         year: display?.year ? Number(display.year) : undefined,
         venue: display?.venue,
         abstract: display?.abstract,
@@ -133,6 +160,7 @@ export function importActionReference(
         identifiers: {
             ...(doi ? { doi } : {}),
             ...(display?.isbn ? { isbn: display.isbn } : {}),
+            ...(pmid ? { pmid } : {}),
         },
         library_items: [],
     };

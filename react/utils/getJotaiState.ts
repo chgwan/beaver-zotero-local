@@ -1,12 +1,12 @@
 import { citationsAtom, citationMapAtom, citationsByRunIdAtom } from "@beaver/agent-core/citations/atoms"
-import { userAtom, isAuthenticatedAtom, isWaitingForProfileAtom, authLoadingAtom } from "../atoms/auth"
+import { userAtom, isAuthenticatedAtom, isWaitingForProfileAtom, authLoadingAtom, sessionRestoreAtom } from "../atoms/auth"
 import { readerTextSelectionAtom, currentMessageContentAtom, currentReaderAttachmentAtom, currentReaderAttachmentKeyAtom, currentNoteTabItemKeyAtom } from "../atoms/messageComposition"
 import { supportedModelsAtom, selectedModelAtom, availableModelsAtom } from "../atoms/models"
 import { profileWithPlanAtom, isProfileLoadedAtom, updateRequiredAtom, minimumFrontendVersionAtom, processingModeAtom, profileBalanceAtom, hasAuthorizedAccessAtom, hasAuthorizedFreeAccessAtom, syncWithZoteroAtom } from "../atoms/profile"
 import { recentThreadsAtom, currentThreadIdAtom } from "../atoms/threads"
 import { isSidebarVisibleAtom, isLibraryTabAtom, isPreferencePageVisibleAtom, userScrolledAtom, popupMessagesAtom } from "../atoms/ui"
 import { store } from "../store"
-import { flushPendingPartEvents } from "./streamingPartQueue"
+import { flushRunProjection } from "../runtime/windowRunSession"
 
 // Agent-related atoms
 import { threadRunsAtom, activeRunAtom, allRunsAtom, isStreamingAtom as isAgentStreamingAtom, toolResultsMapAtom } from "@beaver/agent-core/run-state/atoms"
@@ -19,6 +19,7 @@ export const atomRegistry = {
     isWaitingForProfile: isWaitingForProfileAtom,
     user: userAtom,
     authLoading: authLoadingAtom,
+    sessionRestore: sessionRestoreAtom,
 
     // Agent Runs
     threadRuns: threadRunsAtom,
@@ -84,7 +85,7 @@ export const atomRegistry = {
 export const getJotaiState = () => {
     // Streamed parts are applied a frame after they arrive, so a snapshot taken
     // mid-response would otherwise trail the stream by a frame.
-    flushPendingPartEvents()
+    flushRunProjection()
 
     const state: Record<string, unknown> = {}
     

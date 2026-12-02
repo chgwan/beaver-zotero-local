@@ -26,9 +26,11 @@ vi.mock('@beaver/agent-core/transport/clients/accountService', () => ({
     },
 }));
 
-vi.mock('../../../react/atoms/profile', async () => {
+vi.mock('../../../react/atoms/profile', async (importOriginal) => {
+    const actual = await importOriginal<object>();
     const { atom } = await import('jotai');
     return {
+        ...actual,
         creditPlanAtom: atom({
             plan: null,
             cancelAtPeriodEnd: false,
@@ -41,6 +43,7 @@ vi.mock('../../../react/atoms/profile', async () => {
         creditBreakdownAtom: atom({ rolledOverCredits: 0, purchasedCredits: 0, purchasedExpiresAt: null, total: 0 }),
         profileBalanceAtom: atom({ subscriptionCreditLimit: 0, monthlyCreditsUsed: 0 }),
         isCreditPlanPastDueAtom: atom(false),
+        paymentPastDueNoticeAtom: atom(null),
         hasCreditPlanAtom: atom(false),
     };
 });

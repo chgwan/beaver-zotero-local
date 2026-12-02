@@ -29,10 +29,13 @@ import {
 } from '@beaver/agent-core/citations/externalReferences';
 import { ButtonVariant } from '@beaver/agent-ui/primitives/Button';
 import { ItemCreatingAgentAction } from '../../../agents/agentActions';
-import type { ExternalReference } from '@beaver/agent-core/types/externalReferences';
+import { trialDetails, workDetails, type ExternalReference } from '@beaver/agent-core/types/externalReferences';
+import { isOpenAlexWorkId, webPageId } from '@beaver/agent-core/citations/externalRecords';
+import { primaryExternalUrl } from '@beaver/agent-core/citations/externalRecordDisplay';
 import { ZoteroItemReference } from '@beaver/agent-core/types/zotero';
 import { resolveSearchableLibraryId } from '../libraryAccess';
 import { searchableLibraryIdsAtom } from '../../../atoms/profile';
+import { isUnconfirmedAction } from './reviewChangeRows';
 
 const CITED_BY_URL = 'https://openalex.org/works?page=1&filter=cites:';
 
@@ -198,8 +201,9 @@ const AgentActionItemButtons: React.FC<AgentActionItemButtonsProps> = ({
         setIsDetailsVisible(true);
     }, [item, setSelectedReference, setIsDetailsVisible]);
 
+    const webUrl = primaryExternalUrl(item);
     const handleOpenWeb = useCallback(() => {
-        const url = item.url || item.publication_url;
+        const url = primaryExternalUrl(item);
         if (url) {
             Zotero.launchURL(url);
         }
@@ -221,8 +225,10 @@ const AgentActionItemButtons: React.FC<AgentActionItemButtonsProps> = ({
 
     const isLoading = isBusy || isCheckingLibrary || isChecking(item);
     const hasPdf = item.open_access_url || bestAttachment;
-    const hasWeb = item.url || item.publication_url;
-    const hasDetails = Boolean(item.abstract);
+    const hasWeb = !!webUrl;
+    const hasDetails = Boolean(item.abstract) || !!trialDetails(item) || !!workDetails(item);
+    // OpenAlex counts citations and lists the citing works only for its own ids.
+    const showCitedBy = item.citation_count !== undefined && item.citation_count !== null && isOpenAlexWorkId(item.source_id);
 
     // Determine which buttons to show based on status
     const showRevealButton = action.status === 'applied' || (action.status === 'pending' && existingItemRef) || !!existingFromError;
@@ -234,18 +240,20 @@ const AgentActionItemButtons: React.FC<AgentActionItemButtonsProps> = ({
     return (
         <div className="display-flex flex-row items-center gap-3 flex-wrap">
 
-            {/* Details button */}
-            <Tooltip content={`${hasDetails ? 'Show details' : 'No details available'}`} singleLine>
-                <IconButton
-                    variant={buttonVariant}
-                    icon={InformationCircleIcon}
-                    className={`font-color-secondary ${className}`}
-                    iconClassName="scale-90"
-                    ariaLabel="Show details"
-                    onClick={handleShowDetails}
-                    style={{ padding: '2px' }}
-                />
-            </Tooltip>
+            {/* Details button: a web page has no abstract or record to show */}
+            {!webPageId(item.source_id) && (
+                <Tooltip content={`${hasDetails ? 'Show details' : 'No details available'}`} singleLine>
+                    <IconButton
+                        variant={buttonVariant}
+                        icon={InformationCircleIcon}
+                        className={`font-color-secondary ${className}`}
+                        iconClassName="scale-90"
+                        ariaLabel="Show details"
+                        onClick={handleShowDetails}
+                        style={{ padding: '2px' }}
+                    />
+                </Tooltip>
+            )}
 
             {/* Web button */}
             {hasWeb && (
@@ -276,17 +284,17 @@ const AgentActionItemButtons: React.FC<AgentActionItemButtonsProps> = ({
             )}
 
             {/* Citation count */}
-            {item.citation_count !== undefined && item.citation_count > 0 && (
+            {showCitedBy && item.citation_count! > 0 && (
                 <a
                     onClick={() => Zotero.launchURL(`${CITED_BY_URL}${item.source_id}`)}
                     className="text-link-muted text-sm"
                 >
-                    Cited by {item.citation_count.toLocaleString()}
+                    Cited by {item.citation_count!.toLocaleString()}
                 </a>
             )}
-            {item.citation_count !== undefined && item.citation_count === 0 && (
+            {showCitedBy && item.citation_count === 0 && (
                 <div className="font-color-tertiary text-sm">
-                    Cited by {item.citation_count.toLocaleString()}
+                    Cited by {item.citation_count!.toLocaleString()}
                 </div>
             )}
 
@@ -296,7 +304,7 @@ const AgentActionItemButtons: React.FC<AgentActionItemButtonsProps> = ({
                 <Spinner className="scale-12 -mr-1" />
             )}
 
-            {action.status === 'error' && !existingFromError && !isLoading && (
+            {action.status === 'error' && !existingFromError && !isUnconfirmedAction(action) && !isLoading && (
                 <Tooltip content="Retry creating item" singleLine>
                     <IconButton
                         variant={buttonVariant}

@@ -60,7 +60,8 @@ export interface ImportSourceDescriptor {
     kind: ImportSourceKind;
     /** The input key, e.g. "doi:10.1038/…", "W2064675550", "metadata[2]". */
     input: string;
-    provider?: 'openalex' | 'openlibrary' | 'exa';
+    /** Who supplies the external record ("openalex", "pubmed", ...); an open string. */
+    provider?: string;
     /** Search-provider id (citation mapping, imported markers). */
     external_id?: string;
     identifier?: TypedIdentifier;
@@ -173,7 +174,35 @@ export interface ImportItemProposedData {
     file?: ImportFileRef;
     snapshot_url?: string;
     pdf_candidates?: PdfCandidate[];
+    /**
+     * OpenAlex open-access status of the work (`gold`, `green`, `hybrid`,
+     * `bronze`, `diamond`, `closed`); absent when unknown. PDF discovery skips
+     * Beaver's server copy for `closed`.
+     */
+    oa_status?: string | null;
+    /**
+     * Files the record names, attached in this order after the item is
+     * written. Absent or null: no known files, so PDF discovery runs. `[]`: the
+     * record has no files.
+     */
+    attachments?: ImportAttachment[] | null;
     warnings?: string[];
+}
+
+/**
+ * Something an import attaches: a file downloaded from a known URL, or a
+ * registry record rendered by the backend and saved as an HTML snapshot.
+ */
+export interface ImportAttachment {
+    /** `file`: the download URL. `record`: the record's canonical URL. */
+    url: string;
+    title?: string | null;
+    /** `record`: `text/html`. */
+    content_type?: string | null;
+    /** Absent or null: `file`. */
+    kind?: 'file' | 'record' | null;
+    /** `record`: the external id whose record is rendered, e.g. `NCT04292899`. */
+    external_id?: string | null;
 }
 
 /** Result data of an applied `import_item` action; same shape as `create_item`'s plus the file. */
@@ -281,7 +310,38 @@ export function itemJsonDisplay(json: ZoteroItemJson): ItemJsonDisplay {
     };
 }
 
+/** The PubMed id of item JSON: Zotero 11's PMID field, else a `PMID: <id>` line in Extra. */
+export function itemJsonPmid(json: ZoteroItemJson | undefined): string | undefined {
+    const field = typeof json?.PMID === 'string' ? json.PMID.trim() : '';
+    if (/^\d+$/.test(field)) return field;
+    return typeof json?.extra === 'string' ? /^\s*PMID:\s*(\d+)\s*$/im.exec(json.extra)?.[1] : undefined;
+}
+
 /** The item JSON a row should show: the resolved item, else the citation fallback. */
 export function importItemDisplayJson(data: ImportItemProposedData | undefined): ZoteroItemJson | undefined {
     return data?.item ?? data?.pending_resolution?.fallback_item;
+}
+
+/**
+ * Why an import kept its fallback metadata (the search result's), as the
+ * resolution's warning names it: an identifier, a page or a PDF that could not
+ * be looked up. Each warning starts with its phrase.
+ */
+export const FALLBACK_WARNINGS = {
+    identifier: 'identifier lookup failed',
+    page: 'page lookup failed',
+    pdf_download: 'PDF download failed',
+    pdf: 'PDF not identified',
+} as const;
+
+export type FallbackLookup = keyof typeof FALLBACK_WARNINGS;
+
+/** The lookup a fallback import's warnings say failed, or null when they name none. */
+export function fallbackLookup(warnings: readonly string[] | null | undefined): FallbackLookup | null {
+    for (const warning of warnings ?? []) {
+        for (const [lookup, phrase] of Object.entries(FALLBACK_WARNINGS) as Array<[FallbackLookup, string]>) {
+            if (warning.startsWith(phrase)) return lookup;
+        }
+    }
+    return null;
 }

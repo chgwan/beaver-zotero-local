@@ -24,8 +24,26 @@ Notes:
   typechecks `tests/`**. A broken test contract passes typecheck; run the suites. A
   `vi.mock()` path that no longer resolves is a silent no-op, not an error.
 - Every `build*` script starts with `copy:agent-ui-css` and ends with both package gates.
-  `npm start` runs the copy step too, once, before the watcher.
+  `npm start` runs the copy step before the watchers, then keeps it watching.
 - **Never create commits** unless explicitly asked.
+
+### Dependencies and install scripts
+
+`.npmrc` sets `ignore-scripts=true`, so `npm ci` / `npm install` run no dependency
+install scripts (and no root `pre*`/`post*` hooks), and no dependency needs one:
+esbuild, `@swc/core` and sharp ship prebuilt platform packages, and their scripts only
+verify them. The unit tests' SQLite doubles use Node's built-in `node:sqlite`
+(Node ≥ 22.16).
+
+- Prefer dependencies that work without their install script. One that needs it (a
+  native addon built on install) must be rebuilt explicitly with
+  `npm rebuild <name> --ignore-scripts=false`, in CI and in
+  `scripts/worktree/setup-worktree.sh`.
+- `min-release-age=7` makes npm resolve only versions at least 7 days old (npm ≥ 11.10;
+  `npm ci` installs the lockfile as is). To take a fresh security fix, pass
+  `--min-release-age=0` for that one install.
+- Dependabot uses the same 7-day cooldown, for npm and for the SHA-pinned actions.
+  Pin new workflow actions to a full commit SHA with the tag in a trailing comment.
 
 ### Build vs. watch — do not mix them
 
@@ -51,10 +69,14 @@ Consequences:
 - **Don't edit source while a live/integration run is extracting.**
 - Hot reload only refreshes the bundles and UI, not global state that survives a window
   reload (DB, Supabase, services). Startup-only wiring needs a full plugin reload.
-- **`@beaver/agent-ui`'s stylesheets are not watched.** `copy:agent-ui-css` runs once per
-  `npm start`. Saving one *does* trigger a scaffold rebuild + reload, but that copies the
-  stale generated file, so it looks like the edit did nothing. Re-run
-  `npm run copy:agent-ui-css` after editing a shared sheet.
+- **`@beaver/agent-ui`'s stylesheets ship as generated copies.** `npm start` runs
+  `watch:agent-ui-css`, which re-copies a sheet into `addon/content/styles/` whenever its
+  source changes (an edit, a merge, a checkout), so every rebuild ships the current
+  rules. A watcher started before this script existed never re-copies: restart it, or
+  run `npm run copy:agent-ui-css`. Even with a current copy, a hot reload often keeps
+  applying the previous version of a global sheet (Gecko caches it), so new markup can
+  render against old rules. Reload once more or restart Zotero before treating a layout
+  bug as real.
 
 ## Source layout: four roots, two bundles
 
@@ -65,9 +87,10 @@ Consequences:
 | `packages/agent-core/` | both (compiled from source) | consumed as `@beaver/agent-core/<subpath>` |
 | `packages/agent-ui/` | webpack only (compiled from source) | consumed as `@beaver/agent-ui/<subpath>`; its `src/theme/*.css` is copied into `addon/content/styles/` by `scripts/copy-agent-ui-css.mjs` |
 
-**The two bundles cannot import from each other.** The webpack bundle is loaded via a
-`<script>` tag into the window; cross-bundle communication goes through `__beaver*`
-properties on `Window`/`Zotero` (e.g. `__beaverEventBus`, `__beaverJotaiStore`).
+**The two bundles cannot import from each other.** The plugin compiles the webpack bundle
+once and runs it in each renderer window (`src/ui/rendererBundle.ts`, with a `<script>` tag
+as fallback); cross-bundle communication goes through `__beaver*` properties on
+`Window`/`Zotero` (e.g. `__beaverEventBus`, `__beaverJotaiStore`).
 
 ### `addon` global vs `Zotero.Beaver`
 
@@ -96,7 +119,7 @@ webpack-side caller via a callback or wrapper.
 ## `packages/agent-core` — the client-agnostic core
 
 The wire protocol and its type closure (`protocol/`, `transport/`, `run-state/`, `types/`,
-`agents/`, `citations/`, `identity/`, `platform/`, `extract/`, `voice/`) live here and are imported as
+`agents/`, `citations/`, `identity/`, `platform/`, `extract/`) live here and are imported as
 `@beaver/agent-core/<subpath>` from `src/`, `react/`, and `tests/`.
 
 - **Import by package specifier, never by relative path**, and never re-add a copy of a
@@ -118,9 +141,6 @@ The wire protocol and its type closure (`protocol/`, `transport/`, `run-state/`,
 - MuPDF worker code (`src/beaver-extract/worker/**`) may import **only**
   `@beaver/agent-core/extract/*`, and may not otherwise leave `src/beaver-extract`
   (lint-enforced).
-
-Voice contracts, ownership rules, and the fake-session verification recipe are documented in
-[`docs/voice-protocol.md`](docs/voice-protocol.md).
 
 ## `packages/agent-ui` — the shared React layer
 
@@ -186,7 +206,18 @@ into `registerZoteroHost()` → add the folder to the lint guard.
 
 Beaver runs in the **main Zotero window** and in a **separate Beaver window**
 (`addon/content/beaverWindow.xhtml`). Each main window and the standalone evaluate their
-own React bundle and own their chat store and socket.
+own React bundle and own their chat store.
+
+**Chat runs execute in the plugin realm.** `addon.agentRuns`
+(`src/services/agentRuns/registry.ts`) gives each chat window one run session (socket,
+engine, private store, writer claim, data provider and operation context) and ends it when
+the window closes, the account changes, a library leaves the searchable scope, or the plugin
+shuts down. The window reaches its session only through a `SessionPort`: it projects the
+session's state onto its own atoms by name (`react/runtime/runProjection.ts`), writes it
+through `runSessionStore()` and starts engine actions by name. Never hand the session a
+window atom or store; window-side effects of a run go through the window's `RunViewer`.
+Engine code under `src/services/agentRuns/` must stay free of `react/` and agent-ui
+(`providerClosure.test.ts`).
 
 **Never use bare `window`** in plugin code. Use the `win` parameter threaded through UI methods, `useSurfaceWindow()` for the
 rendered surface, or `ownerDocument.defaultView`. Context reads use `getContextWindow()`;
@@ -195,21 +226,33 @@ originless user commands resolve a destination once with `resolveChatWindow()`. 
 
 | Mount point | Location | Component |
 |-------------|----------|-----------|
-| `#beaver-react-root-library` | `#zotero-item-pane` (main window) | `<LibrarySidebar />` |
-| `#beaver-react-root-reader` | `#zotero-context-pane` (main window) | `<ReaderSidebar />` |
+| `#beaver-react-root-sidebar` | active `#zotero-item-pane` on a library tab, `#zotero-context-pane` on any other (main window) | `<MainSidebar />` |
 | `#beaver-pane-window` | separate Beaver window | `<WindowSidebar />` (`isWindow={true}`) |
+
+A main window renders **one** sidebar. On a tab switch `react/ui/UIManager.ts` moves its
+element (`#beaver-pane-sidebar`) to the other pane instead of rendering a second copy, so the
+switch re-renders nothing and component state survives. Moving an element resets the scroll
+offsets inside it; the UI manager saves and restores them. In the standard layout the pane it
+occupies takes the `sidebarWidth` pref as its flex-basis; a splitter drag updates the pref, and
+the pane's `width` attribute (which Zotero persists as its own width) is put back. The
+flex-basis keeps Zotero's own width writes, which it lays out at once on every window resize,
+from resizing the pane (they made the reader resize in a loop). The pane's inline width is held
+at `-moz-available`: a length there is where a splitter drag starts from and counts toward the
+item-pane row's minimum width, so the row overflows a narrow window (Zotero writes `auto` itself
+in the stacked layout, so that value cannot mark the sidebar's). The pane keeps `flex-shrink` 1 and its
+splitter neighbour gets a large one, so the neighbour gives way first and the sidebar then
+shrinks to its minimum; below 1 the pane only takes that fraction of the overflow.
 
 A hidden `#beaver-global-initializer-root` mounts `<GlobalContextInitializer />` for global
 hooks (auth, tab tracking, …).
 
 - **Each main-window renderer owns its Jotai store and atom identities** (`react/store.ts`).
-  Its library/reader sidebars and borrowed preferences surface share that store. The
+  Its sidebar and borrowed preferences surface share that store. The
   standalone owns another store and may also host preferences.
   `win.__beaverJotaiStore` is a lifetime-bounded diagnostic handle, never a cross-window API.
-  **Scroll state belongs to the renderer**: library/reader sidebars share it; the
-  standalone store isolates its scroll state. `isWindow` selects presentation.
-- `addon.runtime` owns stable runtime ids, the window registry, instance notifications and
-  one reader-width dispatcher. Attach installs a targeted UI bus on each chat window;
+  **Scroll state belongs to the renderer**: the standalone store isolates its scroll state. `isWindow` selects presentation.
+- `addon.runtime` owns stable runtime ids, the window registry and instance notifications.
+  Attach installs a targeted UI bus on each chat window;
   `BeaverReact.initializeRuntime` binds the renderer before any React roots mount. Renderer
   code uses `getHostWindow()` / `getContextWindow()` from `react/runtime/windowRuntime.ts`.
 - UI events target the owning renderer's bus (`react/events/eventManager.ts`). Background
@@ -255,10 +298,10 @@ revocation clears listeners before late events can reach another account.
 `addon.libraryOperations` executes named library operations in the plugin realm;
 renderers pass data, not async write callbacks. `addon.mutations` serializes complete
 read/modify/write sequences. Window closure cancels queued owner work; active writes
-retain their lock and sync hold until settlement. Prepare Markdown rendering before
-admission, and keep asynchronous preview restoration in the plugin realm. Table writes
-and shadow restores use the same service and acquire table locks after the instance
-queue. See [library mutation ownership](docs/library-mutations.md).
+retain their lock and sync hold until settlement. Note writes render Markdown inside
+the operation (`exporter.renderNoteMarkdown`); keep asynchronous preview restoration
+in the plugin realm. Table writes and shadow restores use the same service and acquire
+table locks after the instance queue. See [library mutation ownership](docs/library-mutations.md).
 
 ### Window lifecycle (close window ≠ quit app)
 
@@ -271,8 +314,8 @@ quitting (full global cleanup behind the `isAppQuitting || isAppShuttingDown` gu
 `onStartup()` just ran.
 
 During cleanup, unmount React roots **before** removing DOM (stale `Zotero.Notifier` observers
-otherwise cause SIGSEGV), and unsubscribe its UI manager from reader-width updates. The plugin-owned dispatcher
-restores `Zotero.Reader.onChangeSidebarWidth` on instance disposal.
+otherwise cause SIGSEGV). The UI manager's cleanup gives the occupied pane back its own
+content, width and collapsed state, and unregisters its `layout` pref observer.
 
 ### Cross-window state: `Zotero` global vs `window`
 
@@ -297,7 +340,7 @@ scheduled from a closed window never fires — and the reference pins the dead w
   status reads and notification claims. Renderers only subscribe or issue commands.
   See [document and background runtime](docs/document-runtime.md).
 - Same rule for callbacks handed to app-lifetime Zotero registries (`Zotero.Notifier` observers,
-  `Zotero.Reader.onChangeSidebarWidth`): unregister them on their window's unload.
+  `Zotero.Prefs` observers): unregister them on their window's unload.
 
 ## Zotero API conventions
 
@@ -349,6 +392,33 @@ use `Zotero.platformMajorVersion` (140 on Zotero 10, 153 on Zotero 11), never `Z
 
 Lint enforces the first, second and fourth. Testing against a Zotero 11 build is described
 in `tests/README.md`.
+
+### Zotero-owned UI and state
+
+Beaver shares Zotero's windows and objects. Zotero's code reads what it builds under rules it
+rarely states: it may assign menu ids by position, find children by index or class, or rewrite
+attributes each time a menu opens. A change that looks cosmetic from Beaver's side can break
+the Zotero feature next to it. For example, an item placed among Zotero's collection-menu
+entries takes over the id, and so the command, of the entry it displaces.
+
+- Prefer the plugin APIs (e.g. `Zotero.MenuManager`, `Zotero.ItemPaneManager`,
+  `Zotero.Reader.registerEventListener`) and the places they put things.
+- Before you move, insert into, relabel, or set attributes on an element Zotero built, or
+  patch a Zotero object or pref, read the Zotero code that builds and reads it, in every
+  supported version. Search for its id, its class, and index access (`childNodes[`,
+  `children[`). Say in the PR what that code relies on and why the change keeps it.
+- Test Zotero's own feature next to the change, not only Beaver's: open the surface at least
+  twice, and again after the plugin is disabled and re-enabled.
+- Everything Beaver adds to a Zotero surface is removed when the plugin shuts down.
+  `MenuManager.unregisterMenu` leaves its DOM behind, so `removeStaleMenuDOM`
+  (`src/modules/zoteroContextMenu.ts`) removes every Beaver MenuManager entry. It finds them by
+  the registration class Zotero 9+ adds and, for Zotero 8, by an l10n id starting with
+  `beaver-`, which every entry other than a separator must therefore use (a unit test checks
+  it; a separator, which Zotero gives no l10n id, goes with the submenu around it).
+- Development and staging builds check each menu that opens for duplicate ids and for plugin
+  entries carrying an id, and log what they find to the error console
+  (`src/modules/zoteroMenuIntegrity.ts`). `/beaver/test/menu-integrity` runs the same check
+  over repeated openings for live tests.
 
 ## Library exclusions (enforce in every data / write / index path)
 
@@ -414,7 +484,7 @@ Three tiers — **`tests/README.md` has the details, templates, and shared-state
 - Vitest does not load `.env`; pass `ZOTERO_HTTP_PORT` explicitly.
 - **Don't pipe a live run through `tail`/`head`** — the pipe buffers the whole run (~5 min).
   Redirect to a file and read that.
-- Unit-test essentials: `MockDBConnection` (better-sqlite3) for real SQLite semantics,
+- Unit-test essentials: `MockDBConnection` (`node:sqlite`) for real SQLite semantics,
   `tests/helpers/factories.ts` for items, `vi.clearAllMocks()` in `beforeEach`, and transitive
   mocks (`supabaseClient`, `zoteroUtils`, `react/atoms/profile`, `react/store`) for anything
   importing `agentDataProvider`. Behavior-driven test names.
@@ -432,7 +502,7 @@ curl -sS -X POST http://127.0.0.1:<port>/beaver/test/<name> \
 
 Staging builds also enable in-memory Zotero debug capture at plugin startup, without
 changing the profile's logging preferences. Production builds do not enable these
-diagnostics. The fake voice-session endpoint remains development-only.
+diagnostics.
 
 The endpoints are registered by `addon.localEndpoints` and gated on authentication, so **they exist
 only once Beaver is logged in on that instance**, including with zero windows. UI commands
@@ -586,6 +656,12 @@ source Zotero). `fix-db` applies the same treatment to an already-created clone.
   compare against previous versions of the code ("pre-refactor, this used to…"), or mention
   internal planning documents. This repository is public — comments must not leak internal or
   development-only details.
+- **Keyboard handlers in text fields**: a custom `onKeyDown` that acts on Enter, Escape, Tab or
+  arrow keys must first return when `isImeKeyEvent(e.nativeEvent)`
+  (`@beaver/agent-ui/primitives/ime`). While an IME composes text (Chinese, Japanese, Korean),
+  it owns those keys; acting on them or calling `preventDefault()` cancels the composition or
+  closes the field mid-word. Cover it with a test that dispatches the key with
+  `isComposing: true`.
 
 ## Deprecated — do not build on
 
@@ -599,8 +675,8 @@ source Zotero). `fix-db` applies the same treatment to an already-created clone.
 The standalone survives main-window closure. Its context follows activation of a live main
 window and becomes empty when none remain. Rebinding replaces context observers, preserving
 its chat and explicit attachments. Preferences borrows the actual initiating renderer and
-closes with it. Use `BeaverUIFactory.commandBeaverWindow` with `open-chat`, `show-table`, or
-`show-chat`; commands pass persisted thread ids or plain table data, never stores or atoms.
+closes with it. Use `BeaverUIFactory.commandBeaverWindow` with `open-chat`; commands pass
+persisted thread ids, never stores or atoms.
 Ordinary window opening only focuses it. Explicit chat opening requires settled history,
 preserves a same-chat draft, and confirms replacement of user-authored drafts. It never
 stops a response in the destination; guarded loads commit only while the destination and

@@ -1,9 +1,12 @@
 export {};
 
 declare global {
-    type ZoteroAnnotationItem = Omit<Zotero.Item, "annotationSortIndex"> & {
-        annotationSortIndex: string;
-    };
+    namespace _ZoteroTypes {
+        interface Searches {
+            /** A library's saved searches, trashed ones included, sorted by name. */
+            getAll(libraryID: number): Promise<Zotero.Search[]>;
+        }
+    }
 
     interface ZoteroItemPane {
         collapsed: boolean;

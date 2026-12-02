@@ -22,7 +22,7 @@ import {
     searchableLibraryIdsAtom,
 } from '../../../react/atoms/profile';
 import { chatAccessGateAtom } from '../../../react/atoms/chatAccess';
-import { runUserIdAtom, sessionAtom } from '../../../react/atoms/auth';
+import { authLoadingAtom, runUserIdAtom, sessionAtom } from '../../../react/atoms/auth';
 import { localModeEnabledAtom } from '../../../react/atoms/localMode';
 
 const zotero = (globalThis as any).Zotero;
@@ -99,6 +99,8 @@ describe('cloud mode', () => {
         store.set(localZoteroLibrariesAtom, [library(1)]);
 
         expect(store.get(localModeEnabledAtom)).toBe(false);
+        expect(store.get(chatAccessGateAtom)).toBe('restoring');
+        store.set(authLoadingAtom, false);
         expect(store.get(chatAccessGateAtom)).toBe('signed-out');
         expect(store.get(runUserIdAtom)).toBeNull();
         // The profile, not the plugin-realm mirror, drives the cloud scope.
