@@ -25,9 +25,7 @@ import { mergeItemsChoicesAtom } from '../atoms/mergeItemsChoices';
 import { addPopupMessageAtom } from '../utils/popupMessageUtils';
 import { addWarningAtom } from '../atoms/warnings';
 import { promptEditDraftsAtom } from '../atoms/promptEdits';
-import { profileSyncStatusAtom, searchableLibraryIdsAtom, syncWithZoteroAtom } from '../atoms/profile';
-import { triggerProfileRefresh } from '../hooks/useProfileSync';
-import { recordFeatureCreditGrantAtom } from '../atoms/featureCreditRuns';
+import { searchableLibraryIdsAtom, syncWithZoteroAtom } from '../atoms/profile';
 import { backendHighTokenUsageRunsAtom } from '../atoms/messageUIState';
 import { maybeShowCitationTipAtom } from '../atoms/citationTip';
 import { preloadPageLabelsForCitations } from '../utils/pageLabels';
@@ -294,8 +292,13 @@ async function determineMissingReason(view: Store, ref: ZoteroItemReference, use
     }
 }
 
+function getSyncDocsUrl(): string {
+    const baseUrl = process.env.WEBAPP_BASE_URL;
+    return baseUrl ? `${baseUrl}/docs/trouble-file-sync` : '';
+}
+
 /** Human-readable messages for each missing reason */
-const MISSING_REASON_MESSAGES: Record<MissingItemReason, string> = {
+const MISSING_REASON_MESSAGES: Record<Exclude<MissingItemReason, 'unknown'>, string> = {
     not_found: 'Item not found in your Zotero library',
     library_unavailable: "Library is not available on this computer. It may be a group library you haven't joined on this device",
     in_trash: 'Item is in trash',
@@ -303,8 +306,17 @@ const MISSING_REASON_MESSAGES: Record<MissingItemReason, string> = {
     filtered_from_sync: 'Item type not supported',
     pending_sync: 'Item was added after the last sync. Please wait for sync to complete or sync manually in settings',
     file_unavailable_locally_and_on_server: 'File is unavailable',
-    unknown: `Unexpected error. Please read about <a href="${process.env.WEBAPP_BASE_URL + '/docs/trouble-file-sync'}" className="text-link">sync issues</a> in the documentation and contact support if the issue persists.`,
 };
+
+function getMissingReasonMessage(reason: MissingItemReason): string {
+    if (reason === 'unknown') {
+        const syncDocUrl = getSyncDocsUrl();
+        return syncDocUrl
+            ? `Unexpected error. Please read about <a href="${syncDocUrl}" className="text-link">sync issues</a> in the documentation and contact support if the issue persists.`
+            : 'Unexpected error. Please check that the item and file are available locally in Zotero.';
+    }
+    return MISSING_REASON_MESSAGES[reason];
+}
 
 /**
  * Process missing Zotero data event and generate a warning message.
@@ -347,7 +359,7 @@ async function handleMissingZoteroData(
     const itemWord = itemCount === 1 ? 'attachment' : 'attachments';
     const otherCount = itemCount - primaryCount;
 
-    let message = `Unable to process ${itemCount} ${itemWord}: ${MISSING_REASON_MESSAGES[primaryReason]}`;
+    let message = `Unable to process ${itemCount} ${itemWord}: ${getMissingReasonMessage(primaryReason)}`;
 
     // Add count if not all items have the same reason
     if (primaryCount < itemCount) {
@@ -362,8 +374,8 @@ async function handleMissingZoteroData(
     // Add sync documentation link if any sync-related reasons are present
     const syncRelatedReasons: MissingItemReason[] = ['pending_sync'];
     const hasSyncRelatedReason = sortedReasons.some(([reason]) => syncRelatedReasons.includes(reason));
-    if (hasSyncRelatedReason) {
-        const syncDocUrl = process.env.WEBAPP_BASE_URL + '/docs/trouble-file-sync';
+    const syncDocUrl = getSyncDocsUrl();
+    if (hasSyncRelatedReason && syncDocUrl) {
         message += `\n\n<a href="${syncDocUrl}" className="text-link">Learn more</a> about fixing sync issues.`;
     }
 
@@ -463,17 +475,10 @@ export function createWindowRunViewer(view: Store): RunViewer {
             });
         },
         backendReachable: () => {
-            // If the profile sync was stuck in transient/fatal (and its retry
-            // backoff or the OS online event hasn't cleared it), force a
-            // refresh so the header indicator drops promptly instead of
-            // lingering until the next backoff tick.
-            if (view.get(profileSyncStatusAtom).kind !== 'ok') {
-                triggerProfileRefresh();
-            }
             // Re-send acknowledgements of applied actions the server has yet to record.
             retryUnrecordedActionsNow();
         },
-        recordFeatureCredit: (gate, grant) => windowSet(gate)(recordFeatureCreditGrantAtom, grant),
+        recordFeatureCredit: () => {},
         markHighTokenUsage: (gate, runId) =>
             windowSet(gate)(backendHighTokenUsageRunsAtom, (prev) => ({ ...prev, [runId]: true })),
         citationsChanged: (gate) => windowSet(gate)(maybeShowCitationTipAtom),

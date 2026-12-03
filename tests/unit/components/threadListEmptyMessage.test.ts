@@ -2,9 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { threadListEmptyMessage } from '../../../react/components/ThreadListView';
 
 describe('threadListEmptyMessage', () => {
-    it('says chats are not saved in local mode when nothing is filtered or searched', () => {
+    it('returns the ordinary empty message in local mode when nothing is filtered or searched', () => {
         expect(threadListEmptyMessage({ activeQuery: '', filterLabel: null, localMode: true }))
-            .toBe("Chats aren't saved in local mode.");
+            .toBe('No chats yet');
     });
 
     it('falls back to the ordinary empty message in cloud mode', () => {

@@ -1,14 +1,14 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { useAtomValue } from 'jotai';
 import Button from '@beaver/agent-ui/primitives/Button';
-import { hasOcrAccessAtom, hasSearchIndexAccessAtom } from '../../atoms/profile';
 import { useSurfaceWindow } from '../../runtime/SurfaceWindowContext';
 import { useDocumentVisible } from '../../hooks/useDocumentVisible';
 import { logger } from '@beaver/agent-core/platform/logger';
 import type { DocumentCacheStats } from '../../../src/services/documentCache';
-import { clearDocumentCache } from '../../../src/services/backgroundProcessing/resetLocalState';
 import { SettingsRow } from './components/SettingsElements';
-import { plural } from './processingStatusSentence';
+
+function plural(count: number, singular: string, pluralForm = `${singular}s`): string {
+    return `${count.toLocaleString()} ${count === 1 ? singular : pluralForm}`;
+}
 
 /** Re-read cadence while the cache cannot be read, and once it can. */
 const CACHE_STATS_RETRY_MS = 5_000;
@@ -42,8 +42,6 @@ function describeCache(cache: DocumentCacheStats): string {
 const LocalDocumentCacheRow: React.FC<{ hasBorder?: boolean }> = ({ hasBorder = false }) => {
     const surfaceWindow = useSurfaceWindow();
     const visible = useDocumentVisible(surfaceWindow.document);
-    const hasOcrAccess = useAtomValue(hasOcrAccessAtom);
-    const hasSearchAccess = useAtomValue(hasSearchIndexAccessAtom);
     const [cache, setCache] = useState<DocumentCacheStats | null | undefined>(undefined);
     const [clearing, setClearing] = useState(false);
     const [cleared, setCleared] = useState(false);
@@ -82,9 +80,8 @@ const LocalDocumentCacheRow: React.FC<{ hasBorder?: boolean }> = ({ hasBorder = 
         if (!cache) return;
         const notes = [
             'Your original files are not affected. Beaver reads a file again the next time it is needed.',
-            'Prepared OCR text is retained, including after cloud access ends.',
-            hasSearchAccess ? 'Your full-text search index is not affected.' : null,
-        ].filter(Boolean).join(' ');
+            'Prepared OCR text is retained.',
+        ].join(' ');
         const buttonIndex = Zotero.Prompt.confirm({
             window: surfaceWindow,
             title: 'Clear Local Document Cache?',
@@ -99,7 +96,9 @@ const LocalDocumentCacheRow: React.FC<{ hasBorder?: boolean }> = ({ hasBorder = 
         setCleared(false);
         setError(null);
         try {
-            await clearDocumentCache();
+            const documentCache = Zotero.Beaver?.documentCache;
+            if (!documentCache) throw new Error('Document cache unavailable');
+            await documentCache.runMaintenance(() => documentCache.clearAll().then(() => undefined));
             setCleared(true);
         } catch (err) {
             setError(err instanceof Error ? err.message : 'Could not clear the local cache.');
@@ -107,7 +106,7 @@ const LocalDocumentCacheRow: React.FC<{ hasBorder?: boolean }> = ({ hasBorder = 
             await refresh();
             setClearing(false);
         }
-    }, [cache, hasOcrAccess, hasSearchAccess, refresh, surfaceWindow]);
+    }, [cache, refresh, surfaceWindow]);
 
     return (
         <SettingsRow
@@ -124,7 +123,7 @@ const LocalDocumentCacheRow: React.FC<{ hasBorder?: boolean }> = ({ hasBorder = 
                         {plural(cache.ocr_repreparation_required_count, 'prepared scan')} need re-preparation after an extraction update. Their cached data is retained and will not be served until compatible preparation is available.
                     </span>}
                     {cleared && <span role="status" className="display-flex mt-1">
-                        Cache cleared. Prepared OCR text is retained. Other files will be read again when needed. To prepare them ahead of time, enable Background Processing and use Rebuild cache under Cached text once pending processing has finished.
+                        Cache cleared. Prepared OCR text is retained. Other files will be read again when needed.
                     </span>}
                     {error && <span role="alert" className="display-flex font-color-red mt-1">{error}</span>}
                 </>

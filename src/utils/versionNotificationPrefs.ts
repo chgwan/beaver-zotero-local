@@ -46,3 +46,10 @@ export const removePendingVersionNotification = (version: string) => {
 export const clearPendingVersionNotifications = () => {
     setPref(PENDING_NOTIFICATIONS_PREF, JSON.stringify([]));
 };
+
+/** Read and clear pending version notifications once across all open windows. */
+export const claimVersionNotifications = (): string[] => {
+    const versions = getPendingVersionNotifications();
+    clearPendingVersionNotifications();
+    return versions;
+};

@@ -100,7 +100,6 @@ const running: TableFillJobSnapshot = {
     seconds_left: 200,
 };
 
-const accountRefresh = vi.fn(async () => {});
 let container: HTMLDivElement;
 let root: Root;
 const fills = {
@@ -123,7 +122,7 @@ beforeEach(() => {
     for (const key of Object.keys(mocks.prefs)) delete mocks.prefs[key];
     getDefaultStore().set(balanceAtom, null);
     (globalThis as any).Zotero = {
-        Beaver: { tableFills: fills, runtime: { subscribeWindow: () => () => {} }, account: { refresh: accountRefresh } },
+        Beaver: { tableFills: fills, runtime: { subscribeWindow: () => () => {} } },
     };
     container = document.createElement('div');
     document.body.appendChild(container);
@@ -256,36 +255,6 @@ describe('TableFillButton', () => {
         // The popover stays, so credits bought meanwhile can start the fill.
         expect(container.querySelector('[role="dialog"]')).not.toBeNull();
         expect(fills.start).not.toHaveBeenCalled();
-    });
-
-    it('turns Get credits back into Fill once credits arrive while the popover is open', async () => {
-        setBalance(0);
-        // The tab's notice is on screen too: both prompts read the balance on focus.
-        render(
-            React.createElement(React.Fragment, null,
-                React.createElement(TableFillButton, { tableRef: ref, table: spec([row('a'), row('b')]), job: null, improvableRows: new Set<string>() }),
-                React.createElement(function Notice() { return useNoCreditsNotice(true); }),
-            ),
-        );
-        await act(async () => buttonNamed('Fill 2 rows')!.click());
-        expect(container.querySelector('.bt-fill-banner')).not.toBeNull();
-        // Coming back from the browser reads the balance again, once
-        // however many credits prompts are on screen.
-        window.dispatchEvent(new Event('focus'));
-        expect(accountRefresh).toHaveBeenCalledTimes(1);
-        expect(accountRefresh).toHaveBeenCalledWith(true);
-        // The live balance wins over the plan's (10, which covers the fill).
-        expect(buttonNamed('Get credits', '.bt-fill-popover')).toBeDefined();
-        expect(buttonNamed('Fill 2')).toBeUndefined();
-        setBalance(25);
-        expect(buttonNamed('Get credits')).toBeUndefined();
-        expect(container.querySelector('.bt-fill-callout')).toBeNull();
-        // With enough credits, focus no longer asks for the balance.
-        accountRefresh.mockClear();
-        window.dispatchEvent(new Event('focus'));
-        expect(accountRefresh).not.toHaveBeenCalled();
-        await act(async () => buttonNamed('Fill 2')!.click());
-        expect(fills.start).toHaveBeenCalledWith('plan-1');
     });
 
     it('names a column without answers as new, and one with answers by its empty cells', async () => {

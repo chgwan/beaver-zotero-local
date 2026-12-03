@@ -70,9 +70,7 @@ import {
     isCurrentExtractionSchemaVersion,
     unsupportedSchemaVersionMessage,
 } from './documentExtraction/shared/extractionSchemaVersions';
-import { recordReadingOutcome } from './documentExtraction/readingOutcome';
-import { PdfRequestWorker } from './documentExtraction/pdfRequestWorker';
-import type { OverflowSkipReason } from './backgroundQueue/interactiveOverflow';
+import { PdfRequestWorker, type OverflowSkipReason } from './documentExtraction/pdfRequestWorker';
 import {
     EpubStructureError,
     extractEpubDocumentFromFile,
@@ -638,14 +636,7 @@ async function extractAndCacheDocumentOwned(
 async function extractAndCacheEpubDocumentOwned(
     args: ExtractAndCacheEpubArgs,
 ): Promise<ExtractAndCacheEpubResult> {
-    const attemptedAt = Date.now();
-    const result = await extractAndCacheEpubDocumentImpl(args);
-    if (args.source.kind === 'zotero' && !args.externalAbortSignal?.aborted
-        && !(result.kind === 'response_error' && result.code === 'too_many_pages'
-            && args.maxPages != null && args.maxPages < effectiveMaxPageCount())) {
-        await recordReadingOutcome(args.source.item, 'epub', result, attemptedAt);
-    }
-    return result;
+    return extractAndCacheEpubDocumentImpl(args);
 }
 
 async function extractAndCacheEpubDocumentImpl(
@@ -848,14 +839,7 @@ async function extractAndCacheEpubDocumentImpl(
 async function extractAndCacheSnapshotDocumentOwned(
     args: ExtractAndCacheSnapshotArgs,
 ): Promise<ExtractAndCacheSnapshotResult> {
-    const attemptedAt = Date.now();
-    const result = await extractAndCacheSnapshotDocumentImpl(args);
-    if (args.source.kind === 'zotero' && !args.externalAbortSignal?.aborted
-        && !(result.kind === 'response_error' && result.code === 'too_many_pages'
-            && args.maxPages != null && args.maxPages < effectiveMaxPageCount())) {
-        await recordReadingOutcome(args.source.item, 'snapshot', result, attemptedAt);
-    }
-    return result;
+    return extractAndCacheSnapshotDocumentImpl(args);
 }
 
 async function extractAndCacheSnapshotDocumentImpl(
@@ -1058,15 +1042,7 @@ async function extractAndCacheSnapshotDocumentImpl(
 async function extractAndCacheResolvedPdfDocumentOwned(
     args: ExtractAndCacheResolvedPdfArgs,
 ): Promise<ExtractAndCacheResult> {
-    const attemptedAt = Date.now();
-    const result = await extractAndCacheResolvedPdfDocumentImpl(args);
-    if (args.source.kind === 'zotero' && !args.externalAbortSignal?.aborted
-        && uncachedPdfSchemaVersion(args.schemaVersion) === null
-        && !(result.kind === 'response_error' && result.code === 'too_many_pages'
-            && args.maxPages != null && args.maxPages < effectiveMaxPageCount())) {
-        await recordReadingOutcome(args.source.item, 'pdf', result, attemptedAt);
-    }
-    return result;
+    return extractAndCacheResolvedPdfDocumentImpl(args);
 }
 
 /**

@@ -4,13 +4,11 @@ import Button from "@beaver/agent-ui/primitives/Button";
 import {SettingsGroup, SettingsRow, SectionLabel, DocLink, ExternalLink, SectionDescription, INTELLIGENCE_INDEX_URL} from "./components/SettingsElements";
 import ApiKeyInput from "./ApiKeyInput";
 import CustomProviderCard from "./CustomProviderCard";
-import PlusToolsSection from "./PlusToolsSection";
 import PlusSignIcon from "@beaver/agent-ui/icons/PlusSignIcon";
 import { Icon, AlertIcon } from "../icons/icons";
 import { getPref, setPref } from "../../../src/utils/prefs";
 import { handlePrefSave } from "./utils";
 import { refreshCustomModelsAtom } from "../../atoms/models";
-import { localModeEnabledAtom, localModeForcedAtom } from "../../atoms/localMode";
 import { localModeStatusAtom, localWebSearchStatusAtom } from "../../atoms/localAgentConfig";
 import { usePreference } from "../../hooks/usePreference";
 import {
@@ -18,10 +16,8 @@ import {
     LOCAL_ROUND_CAP_DESCRIPTION,
     LOCAL_WEB_SEARCH_MAX_USES_DESCRIPTION,
     localWebSearchDescription,
-    localModeToggleState,
     parseLocalMaxRoundsInput,
     parseLocalWebSearchMaxUsesInput,
-    showLocalRoundCap,
 } from "./localModeSettings";
 import { DEFAULT_MAX_ROUNDS } from "@beaver/agent-local/config/localAgentConfig";
 import {
@@ -56,24 +52,11 @@ const ApiKeysSection: React.FC = () => {
     const refreshCustomModels = useSetAtom(refreshCustomModelsAtom);
 
     // --- Local Mode ---
-    // `localModeActive` reflects the running process (fixed at startup); the
-    // `localMode` pref can be flipped live, so the two can disagree until a
-    // restart applies the new value.
-    const localModeActive = useAtomValue(localModeEnabledAtom);
     const localStatus = useAtomValue(localModeStatusAtom);
-    const [localModePref, setLocalModePref] = usePreference(() => getPref('localMode'));
     const [maxRoundsText, setMaxRoundsText] = useState<string>(() => {
         const stored = getPref('localMaxRounds');
         return stored > 0 ? String(stored) : '';
     });
-    const localModeForced = useAtomValue(localModeForcedAtom);
-    const localModeToggle = localModeToggleState(localModePref, localModeActive, localModeForced);
-    const restartNeeded = localModeToggle.restartNeeded;
-
-    const handleLocalModeToggle = useCallback((checked: boolean) => {
-        setPref('localMode', checked);
-        setLocalModePref(checked);
-    }, [setLocalModePref]);
 
     const handleMaxRoundsChange = useCallback((text: string) => {
         setMaxRoundsText(text);
@@ -113,11 +96,6 @@ const ApiKeysSection: React.FC = () => {
             setPref('localWebSearchMaxUses', parsed);
         }
     }, []);
-
-    // --- Atoms: API Keys ---
-    const [geminiKey, setGeminiKey] = useState(() => getPref('googleGenerativeAiApiKey'));
-    const [openaiKey, setOpenaiKey] = useState(() => getPref('openAiApiKey'));
-    const [anthropicKey, setAnthropicKey] = useState(() => getPref('anthropicApiKey'));
 
     // --- State: Custom Providers ---
     const [customProviders, setCustomProviders] = useState<CustomProviderEntry[]>(() =>
@@ -192,198 +170,120 @@ const ApiKeysSection: React.FC = () => {
             <SectionLabel>Local Mode</SectionLabel>
             <SettingsGroup className="bg-senary">
                 <SettingsRow
-                    title="Run entirely on this device"
-                    description={localModeToggle.description}
-                    announceDescription={restartNeeded}
+                    title="Round cap"
+                    description={LOCAL_ROUND_CAP_DESCRIPTION}
+                    control={
+                        <input
+                            type="text"
+                            inputMode="numeric"
+                            value={maxRoundsText}
+                            onChange={(e) => handleMaxRoundsChange(e.target.value)}
+                            placeholder={String(DEFAULT_MAX_ROUNDS)}
+                            aria-label="Maximum tool-calling rounds"
+                            className="chat-input text-base font-color-primary"
+                            style={{ width: '80px', textAlign: 'right' }}
+                        />
+                    }
+                />
+                <SettingsRow
+                    hasBorder
+                    className="items-start"
+                    announceDescription
+                    title="Status"
+                    description={
+                        <span className={localStatus.ok ? 'font-color-green' : 'font-color-error'}>
+                            {localStatus.ok
+                                ? `Ready — using “${localStatus.config.model.name}”.`
+                                : localStatus.message}
+                        </span>
+                    }
+                />
+            </SettingsGroup>
+
+            {/* Search */}
+            <SectionLabel>Search</SectionLabel>
+            <SettingsGroup className="bg-senary">
+                <SettingsRow
+                    title="Scholarly search"
+                    description="Let the model look up published research beyond your library. Its search query is sent to OpenAlex and Semantic Scholar."
                     control={
                         <input
                             type="checkbox"
-                            aria-label="Run entirely on this device"
-                            checked={localModeToggle.checked}
-                            disabled={localModeToggle.disabled}
-                            onChange={(e) => handleLocalModeToggle(e.target.checked)}
+                            aria-label="Scholarly search"
+                            checked={scholarlySearchPref}
+                            onChange={(e) => handleScholarlySearchToggle(e.target.checked)}
                             onClick={(e) => e.stopPropagation()}
                         />
                     }
                 />
-                {showLocalRoundCap(localModePref, localModeActive) && (
-                    <SettingsRow
-                        hasBorder
-                        title="Round cap"
-                        description={LOCAL_ROUND_CAP_DESCRIPTION}
-                        control={
-                            <input
-                                type="text"
-                                inputMode="numeric"
-                                value={maxRoundsText}
-                                onChange={(e) => handleMaxRoundsChange(e.target.value)}
-                                placeholder={String(DEFAULT_MAX_ROUNDS)}
-                                aria-label="Maximum tool-calling rounds"
-                                className="chat-input text-base font-color-primary"
-                                style={{ width: '80px', textAlign: 'right' }}
-                            />
-                        }
+                <div className="border-top-quinary" style={{ padding: '8px 12px' }}>
+                    <div className="text-sm font-color-secondary mb-1">
+                        Optional. Without a key, OpenAlex allows only a small daily search budget and
+                        may refuse requests once it's spent. A free key raises that.
+                    </div>
+                    <ApiKeyInput
+                        id="openalex-key"
+                        label="OpenAlex API key"
+                        verify={false}
+                        value={openAlexKey}
+                        onChange={setOpenAlexKey}
+                        savePref={(newValue) => handlePrefSave('openAlexApiKey', newValue)}
+                        placeholder="Optional"
+                        linkUrl="https://openalex.org/settings/api"
                     />
-                )}
-                {localModeActive && (
-                    <SettingsRow
-                        hasBorder
-                        className="items-start"
-                        announceDescription
-                        title="Status"
-                        description={
-                            <span className={localStatus.ok ? 'font-color-green' : 'font-color-error'}>
-                                {localStatus.ok
-                                    ? `Ready — using “${localStatus.config.model.name}”.`
-                                    : localStatus.message}
-                            </span>
-                        }
+                </div>
+                <div className="border-top-quinary" style={{ padding: '8px 12px' }}>
+                    <div className="text-sm font-color-secondary mb-1">
+                        Optional. Raises Semantic Scholar's shared rate limit for these requests.
+                    </div>
+                    <ApiKeyInput
+                        id="semantic-scholar-key"
+                        label="Semantic Scholar API key"
+                        verify={false}
+                        value={semanticScholarKey}
+                        onChange={setSemanticScholarKey}
+                        savePref={(newValue) => handlePrefSave('semanticScholarApiKey', newValue)}
+                        placeholder="Optional"
+                        linkUrl="https://www.semanticscholar.org/product/api"
                     />
-                )}
+                </div>
+                <SettingsRow
+                    hasBorder
+                    title="Web search"
+                    description={localWebSearchDescription(localWebSearchStatus.kind, localWebSearchStatus.hostUnconfirmed)}
+                    control={
+                        <input
+                            type="checkbox"
+                            aria-label="Web search"
+                            checked={webSearchPref}
+                            onChange={(e) => handleWebSearchToggle(e.target.checked)}
+                            onClick={(e) => e.stopPropagation()}
+                        />
+                    }
+                />
+                <SettingsRow
+                    hasBorder
+                    title="Max searches per request"
+                    description={LOCAL_WEB_SEARCH_MAX_USES_DESCRIPTION}
+                    control={
+                        <input
+                            type="text"
+                            inputMode="numeric"
+                            value={maxUsesText}
+                            onChange={(e) => handleMaxUsesChange(e.target.value)}
+                            placeholder={String(DEFAULT_LOCAL_WEB_SEARCH_MAX_USES)}
+                            aria-label="Max searches per request"
+                            className="chat-input text-base font-color-primary"
+                            style={{ width: '80px', textAlign: 'right' }}
+                        />
+                    }
+                />
             </SettingsGroup>
-
-            {/* Search — local-mode only; these prefs do nothing in cloud mode. */}
-            {localModeActive && (
-                <>
-                    <SectionLabel>Search</SectionLabel>
-                    <SettingsGroup className="bg-senary">
-                        <SettingsRow
-                            title="Scholarly search"
-                            description="Let the model look up published research beyond your library. Its search query is sent to OpenAlex and Semantic Scholar."
-                            control={
-                                <input
-                                    type="checkbox"
-                                    aria-label="Scholarly search"
-                                    checked={scholarlySearchPref}
-                                    onChange={(e) => handleScholarlySearchToggle(e.target.checked)}
-                                    onClick={(e) => e.stopPropagation()}
-                                />
-                            }
-                        />
-                        <div className="border-top-quinary" style={{ padding: '8px 12px' }}>
-                            <div className="text-sm font-color-secondary mb-1">
-                                Optional. Without a key, OpenAlex allows only a small daily search budget and
-                                may refuse requests once it's spent. A free key raises that.
-                            </div>
-                            <ApiKeyInput
-                                id="openalex-key"
-                                label="OpenAlex API key"
-                                verify={false}
-                                value={openAlexKey}
-                                onChange={setOpenAlexKey}
-                                savePref={(newValue) => handlePrefSave('openAlexApiKey', newValue)}
-                                placeholder="Optional"
-                                linkUrl="https://openalex.org/settings/api"
-                            />
-                        </div>
-                        <div className="border-top-quinary" style={{ padding: '8px 12px' }}>
-                            <div className="text-sm font-color-secondary mb-1">
-                                Optional. Raises Semantic Scholar's shared rate limit for these requests.
-                            </div>
-                            <ApiKeyInput
-                                id="semantic-scholar-key"
-                                label="Semantic Scholar API key"
-                                verify={false}
-                                value={semanticScholarKey}
-                                onChange={setSemanticScholarKey}
-                                savePref={(newValue) => handlePrefSave('semanticScholarApiKey', newValue)}
-                                placeholder="Optional"
-                                linkUrl="https://www.semanticscholar.org/product/api"
-                            />
-                        </div>
-                        <SettingsRow
-                            hasBorder
-                            title="Web search"
-                            description={localWebSearchDescription(localWebSearchStatus.kind, localWebSearchStatus.hostUnconfirmed)}
-                            control={
-                                <input
-                                    type="checkbox"
-                                    aria-label="Web search"
-                                    checked={webSearchPref}
-                                    onChange={(e) => handleWebSearchToggle(e.target.checked)}
-                                    onClick={(e) => e.stopPropagation()}
-                                />
-                            }
-                        />
-                        <SettingsRow
-                            hasBorder
-                            title="Max searches per request"
-                            description={LOCAL_WEB_SEARCH_MAX_USES_DESCRIPTION}
-                            control={
-                                <input
-                                    type="text"
-                                    inputMode="numeric"
-                                    value={maxUsesText}
-                                    onChange={(e) => handleMaxUsesChange(e.target.value)}
-                                    placeholder={String(DEFAULT_LOCAL_WEB_SEARCH_MAX_USES)}
-                                    aria-label="Max searches per request"
-                                    className="chat-input text-base font-color-primary"
-                                    style={{ width: '80px', textAlign: 'right' }}
-                                />
-                            }
-                        />
-                    </SettingsGroup>
-                </>
-            )}
 
             <SectionDescription>
-                {localModeActive ? (
-                    <>
-                        Connect your own local or self-hosted model below. Requests go straight from
-                        this device to your endpoint — Beaver's backend is not involved.
-                    </>
-                ) : (
-                    <>
-                        Connect your own API keys (see our <DocLink path="api-key">guide</DocLink>),
-                        or add a <DocLink path="custom-models">custom endpoint</DocLink>. Free and new paid keys (Tier 1) keys often hit rate limits. A key with higher rate limits works best (Tier 2+).
-                        <DocLink path="api-key#why-beaver-needs-more-from-your-api-key"> Why?</DocLink>
-                    </>
-                )}
+                Connect your own local or self-hosted model below. Requests go straight from
+                this device to your endpoint — Beaver's backend is not involved.
             </SectionDescription>
-
-            {/* API Keys */}
-            {!localModeActive && (
-            <SettingsGroup className="bg-senary">
-                <div style={{ padding: '8px 12px' }}>
-                    <ApiKeyInput
-                        id="gemini-key"
-                        label="Google API Key"
-                        provider="google"
-                        value={geminiKey}
-                        onChange={setGeminiKey}
-                        savePref={(newValue) => handlePrefSave('googleGenerativeAiApiKey', newValue)}
-                        placeholder="Enter your Google AI Studio API Key"
-                        linkUrl="https://aistudio.google.com/app/apikey"
-                    />
-                </div>
-                <div className="border-top-quinary" style={{ padding: '8px 12px' }}>
-                    <ApiKeyInput
-                        id="openai-key"
-                        label="OpenAI API Key"
-                        provider="openai"
-                        value={openaiKey}
-                        onChange={setOpenaiKey}
-                        savePref={(newValue) => handlePrefSave('openAiApiKey', newValue)}
-                        placeholder="Enter your OpenAI API Key"
-                        linkUrl="https://platform.openai.com/api-keys"
-                    />
-                </div>
-                <div className="border-top-quinary" style={{ padding: '8px 12px' }}>
-                    <ApiKeyInput
-                        id="anthropic-key"
-                        label="Anthropic API Key"
-                        provider="anthropic"
-                        value={anthropicKey}
-                        onChange={setAnthropicKey}
-                        savePref={(newValue) => handlePrefSave('anthropicApiKey', newValue)}
-                        placeholder="Enter your Anthropic API Key"
-                        linkUrl="https://console.anthropic.com/settings/keys"
-                    />
-                </div>
-            </SettingsGroup>
-            )}
-
-            {!localModeActive && <PlusToolsSection />}
 
             {/* Custom Providers */}
             <div>
@@ -401,18 +301,8 @@ const ApiKeysSection: React.FC = () => {
                 </div>
 
                 <div className="text-base font-color-secondary mb-2" style={{ paddingLeft: '2px' }}>
-                    {localModeActive ? (
-                        <>
-                            OpenRouter, OpenAI-compatible proxies, or a local server such as Ollama or
-                            LM Studio. Requests go straight from this device to the endpoint.
-                        </>
-                    ) : (
-                        <>
-                            OpenRouter, OpenAI-compatible proxies, or self-hosted HTTPS endpoints.
-                            Requests are routed through Beaver's server. Each endpoint must be reachable from the public
-                            internet over HTTPS.
-                        </>
-                    )}
+                    OpenRouter, OpenAI-compatible proxies, or a local server such as Ollama or
+                    LM Studio. Requests go straight from this device to the endpoint.
                     {' '}<DocLink path="custom-models">Learn more</DocLink>
                 </div>
 

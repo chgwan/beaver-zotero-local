@@ -14,7 +14,7 @@ vi.mock('../../../src/utils/prefs', () => ({
 vi.mock('../../../react/utils/popupMessageUtils', () => ({ addPopupMessageAtom: {} }));
 vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
 
-import { selectableModelsAtom, availableModelsAtom, supportedModelsAtom } from '../../../react/atoms/models';
+import { selectableModelsAtom, supportedModelsAtom } from '../../../react/atoms/models';
 import type { ModelConfig } from '../../../react/atoms/models';
 
 const zotero = (globalThis as any).Zotero;
@@ -56,14 +56,13 @@ describe('selectableModelsAtom', () => {
         zotero.Beaver = undefined;
     });
 
-    it('returns every available model when local mode is off', () => {
+    it('keeps only custom providers even when localMode is unset', () => {
         zotero.Beaver = { localMode: false };
         const store = createStore();
         store.set(supportedModelsAtom, [hostedModel(), customModel()]);
 
         const selectable = store.get(selectableModelsAtom);
-        expect(selectable).toEqual(store.get(availableModelsAtom));
-        expect(selectable.map((m) => m.id)).toEqual(['hosted-1', 'custom-1']);
+        expect(selectable.map((m) => m.id)).toEqual(['custom-1']);
     });
 
     it('keeps only custom providers when local mode is on', () => {

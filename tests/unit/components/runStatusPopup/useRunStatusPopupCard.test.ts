@@ -13,7 +13,6 @@ const mocks = vi.hoisted(() => ({
     dispatch: vi.fn(),
     answerPendingApprovals: vi.fn(),
     setRunPermissionMode: vi.fn(),
-    sendCreditConfirmation: vi.fn(),
     sendQuestionResponse: vi.fn(),
     sendBatchApproval: vi.fn(),
     stopRun: vi.fn(),
@@ -55,7 +54,6 @@ vi.mock('../../../../react/atoms/agentRunAtoms', async () => {
         releaseApprovalVerdictAtom: atom(null, (_get, set) => set(inFlight, false)),
         answerPendingApprovalsAtom: atom(null, (_get, _set, args: unknown) => mocks.answerPendingApprovals(args)),
         setRunPermissionModeAtom: atom(null, (_get, _set, args: unknown) => mocks.setRunPermissionMode(args)),
-        sendCreditConfirmationResponseAtom: atom(null, (_get, _set, args: unknown) => mocks.sendCreditConfirmation(args)),
         sendAskUserQuestionResponseAtom: atom(null, (_get, _set, args: unknown) => mocks.sendQuestionResponse(args)),
         sendBatchApprovalResponseAtom: atom(null, (_get, _set, args: unknown) => mocks.sendBatchApproval(args)),
         isRunReconnectingAtom: atom(false),
@@ -91,7 +89,6 @@ import {
 import { pendingBatchApprovalsAtom } from '@beaver/agent-core/run-state/pendingBatchApprovals';
 import { reattachResolutionAtom } from '@beaver/agent-core/run-state/runResolution';
 import { REATTACH_CHECKING_SHORT } from '@beaver/agent-core/transport/connectionFailure';
-import { pendingCreditConfirmationsAtom } from '@beaver/agent-core/run-state/pendingCreditConfirmations';
 import { pendingQuestionsAtom } from '@beaver/agent-core/run-state/pendingQuestions';
 import { pendingApprovalsAtom } from '../../../../react/agents/agentActions';
 import { autoReplacementPendingRunIdsAtom, isRunReconnectingAtom } from '../../../../react/atoms/agentRunAtoms';
@@ -340,13 +337,6 @@ describe('while a run waits on the user', () => {
             questionId: 'q', toolcallId: 'tc-q', answers: [{ item_id: 'q0', selected_option_ids: ['q0-o1'] }], cancelled: false,
         });
 
-        set(pendingCreditConfirmationsAtom, new Map([['c', {
-            confirmationId: 'c', runId: 'run-1', title: 'Continue past 50 credits?', message: 'Body',
-            approveLabel: 'Continue', declineLabel: 'Wrap up', pendingCredits: 30, projectedTotalCredits: 80,
-            threshold: 50, timeoutSeconds: 300, expiresAt: Date.now() + 300_000,
-        }]]));
-        expect(latest).toMatchObject({ kind: 'credit', title: 'Continue past 50 credits?', approveLabel: 'Continue', declineLabel: 'Wrap up' });
-
         set(pendingBatchApprovalsAtom, new Map([['b', batchApproval('b')]]));
         expect(latest).toMatchObject({ kind: 'batch', approval: { approvalId: 'b', title: 'Summarize each paper' } });
 
@@ -366,19 +356,6 @@ describe('while a run waits on the user', () => {
         });
     });
 
-    it('sends a credit decision once', () => {
-        store.set(activeRunAtom, run({ status: 'awaiting_deferred' }));
-        store.set(pendingCreditConfirmationsAtom, new Map([['c', {
-            confirmationId: 'c', runId: 'run-1', title: 'T', message: 'M', approveLabel: 'Continue', declineLabel: 'Wrap up',
-            pendingCredits: 1, projectedTotalCredits: 2, threshold: 1, timeoutSeconds: 300, expiresAt: Date.now() + 300_000,
-        }]]));
-        mount();
-        act(() => { (latest as any).onDecide(false); });
-        act(() => { (latest as any).onDecide(true); });
-        expect(mocks.sendCreditConfirmation).toHaveBeenCalledExactlyOnceWith({ confirmationId: 'c', approved: false });
-        expect((latest as any).decideDisabled).toBe(true);
-    });
-
     it('holds every decision back while the run reconnects, and says so', async () => {
         store.set(activeRunAtom, run({ status: 'awaiting_deferred' }));
         store.set(pendingApprovalsAtom as any, new Map([['a', approval('a')]]));
@@ -391,15 +368,6 @@ describe('while a run waits on the user', () => {
         expect(mocks.answerPendingApprovals).not.toHaveBeenCalled();
 
         set(pendingApprovalsAtom as any, new Map());
-        set(pendingCreditConfirmationsAtom, new Map([['c', {
-            confirmationId: 'c', runId: 'run-1', title: 'T', message: 'M', approveLabel: 'Continue', declineLabel: 'Wrap up',
-            pendingCredits: 1, projectedTotalCredits: 2, threshold: 1, timeoutSeconds: 300, expiresAt: Date.now() + 300_000,
-        }]]));
-        expect(latest).toMatchObject({ kind: 'credit', decideDisabled: true, reconnectingLine: 'Reconnecting…' });
-        act(() => { (latest as any).onDecide(true); });
-        expect(mocks.sendCreditConfirmation).not.toHaveBeenCalled();
-
-        set(pendingCreditConfirmationsAtom, new Map());
         set(pendingQuestionsAtom, new Map([['tc-q', { questionId: 'q', toolcallId: 'tc-q', title: 'Which years?', questions: [] }]]));
         expect(latest).toMatchObject({ kind: 'question', disabled: true });
 
@@ -411,12 +379,6 @@ describe('while a run waits on the user', () => {
         set(isRunReconnectingAtom as any, false);
         set(wsReconnectingAtom, null);
         expect(latest).toMatchObject({ kind: 'batch', disabled: false });
-        set(pendingBatchApprovalsAtom, new Map());
-        set(pendingCreditConfirmationsAtom, new Map([['c2', {
-            confirmationId: 'c2', runId: 'run-1', title: 'T', message: 'M', approveLabel: 'Continue', declineLabel: 'Wrap up',
-            pendingCredits: 1, projectedTotalCredits: 2, threshold: 1, timeoutSeconds: 300, expiresAt: Date.now() + 300_000,
-        }]]));
-        expect(latest).toMatchObject({ kind: 'credit', decideDisabled: false, reconnectingLine: null });
     });
 });
 

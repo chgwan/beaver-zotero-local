@@ -6,28 +6,22 @@
 
 import type { PreferencePageTab } from '../../atoms/ui';
 
-export type VisiblePreferencePageTab = Exclude<PreferencePageTab, 'account'>;
+export type VisiblePreferencePageTab = Exclude<PreferencePageTab, 'account' | 'billing'>;
 
-/**
- * Preference tabs hidden while running in local mode. Local mode has no
- * account or backend, so account-bound sections like billing aren't
- * reachable there.
- */
-const LOCAL_MODE_HIDDEN_TABS: ReadonlySet<VisiblePreferencePageTab> = new Set(['billing']);
+const HIDDEN_TABS: ReadonlySet<PreferencePageTab> = new Set(['account', 'billing']);
 
-/** Whether a preference tab should appear in the sidebar for the given mode. */
-export function isPreferenceTabVisible(tabId: VisiblePreferencePageTab, localMode: boolean): boolean {
-    return !(localMode && LOCAL_MODE_HIDDEN_TABS.has(tabId));
+/** Whether a preference tab should appear in the sidebar. */
+export function isPreferenceTabVisible(tabId: PreferencePageTab): boolean {
+    return !HIDDEN_TABS.has(tabId);
 }
 
 /**
- * Resolves a requested tab — which may be the legacy "account" alias, or a
- * tab hidden in the current mode — to one that's actually shown, falling
- * back to General.
+ * Resolves a requested tab — including legacy "account" or removed "billing"
+ * aliases — to one that renders, falling back to General.
  */
-export function resolvePreferenceTab(tab: PreferencePageTab, localMode: boolean): VisiblePreferencePageTab {
-    if (tab === 'account') {
+export function resolvePreferenceTab(tab: PreferencePageTab): VisiblePreferencePageTab {
+    if (tab === 'account' || tab === 'billing') {
         return 'general';
     }
-    return isPreferenceTabVisible(tab, localMode) ? tab : 'general';
+    return tab;
 }

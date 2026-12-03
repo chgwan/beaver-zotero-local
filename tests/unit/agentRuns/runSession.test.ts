@@ -44,7 +44,7 @@ vi.mock('../../../src/services/agentDataProvider', () => ({
 
 import type { WSPartEvent } from '@beaver/agent-core/protocol/agentProtocol';
 import type { AgentRun } from '@beaver/agent-core/agents/types';
-import type { AgentService } from '@beaver/agent-core/transport/agentService';
+import type { AgentRunTransport } from '@beaver/agent-core/types/threads';
 import { activeRunAtom } from '@beaver/agent-core/run-state/atoms';
 // Installs the renderer's own session, which neither session below may touch.
 import { createWSCallbacks, isWSReadyAtom, staleApprovalActionIdsAtom } from '../../../react/atoms/agentRunAtoms';
@@ -88,7 +88,7 @@ function fakeHost(): RunHost {
 function makeSession() {
     const store = createStore();
     const host = fakeHost();
-    const service = { close: vi.fn() } as unknown as AgentService;
+    const service = { close: vi.fn() } as unknown as AgentRunTransport;
     const session = new RunSession(store, service, host);
     return { store, host, service, session };
 }

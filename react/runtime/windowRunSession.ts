@@ -11,7 +11,7 @@
  */
 
 import { createStore } from 'jotai';
-import type { AgentService } from '@beaver/agent-core/transport/agentService';
+import type { AgentRunTransport } from '@beaver/agent-core/types/threads';
 import { activeAgentService } from './localAgentService';
 import { currentThreadIdAtom } from '@beaver/agent-core/run-state/atoms';
 import { store } from '../store';
@@ -36,10 +36,9 @@ function project(port: SessionPort, frameWindow: () => Window | null | undefined
 if (!Zotero.Beaver?.agentRuns) {
     const viewer = createWindowRunViewer(store);
     const sessionStore = createStore();
-    // Resolve lazily so tests can toggle Zotero.Beaver.localMode in beforeEach.
-    const fallbackTransport = new Proxy({} as AgentService, {
+    const fallbackTransport = new Proxy({} as AgentRunTransport, {
         get(_target, prop) {
-            const service = activeAgentService() as Record<PropertyKey, unknown>;
+            const service = activeAgentService() as unknown as Record<PropertyKey, unknown>;
             const value = service[prop];
             return typeof value === 'function' ? value.bind(service) : value;
         },

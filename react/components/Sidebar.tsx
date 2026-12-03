@@ -2,13 +2,11 @@ import React, { useCallback, useRef, useState, type ReactNode } from 'react';
 import InputArea from "./input/InputArea"
 import AskUserQuestionPanel from "./input/AskUserQuestionPanel"
 import BatchApprovalPanel from "./input/BatchApprovalPanel"
-import CreditConfirmationPanel from "./input/CreditConfirmationPanel"
 import TableCardPanel from "./tables/card/TableCardPanel"
 import { pendingApprovalsAtom } from '../agents/agentActions';
 import { pendingQuestionsAtom } from '@beaver/agent-core/run-state/pendingQuestions';
 import { isThreadParkedAtom, setAsideParkedCardsAtom } from '../../src/services/agentRuns/parkedRuns';
 import { pendingBatchApprovalsAtom } from '@beaver/agent-core/run-state/pendingBatchApprovals';
-import { pendingCreditConfirmationsAtom } from '@beaver/agent-core/run-state/pendingCreditConfirmations';
 import { pendingTableCardsAtom } from '@beaver/agent-core/run-state/pendingTableCards';
 import { selectComposerTakeover } from '@beaver/agent-ui/chat/composerTakeover';
 import Header from "./Header"
@@ -21,24 +19,13 @@ import { scrollToBottom } from '../utils/scrollToBottom';
 import { scrollAtoms, publishScrollPosition } from '../utils/scrollPosition';
 import { isThreadListViewAtom } from '../atoms/ui';
 import HomePage from './pages/HomePage';
-import LoginPage from './pages/LoginPage';
-import ProfileLoadingPage from './pages/ProfileLoadingPage';
-import SessionRestorePage from './pages/SessionRestorePage';
-import FreeOnboardingPage from './pages/FreeOnboardingPage';
 import DragDropWrapper from './input/DragDropWrapper';
 import DialogContainer from './dialog/DialogContainer';
 import ThreadListView from './ThreadListView';
-import CreditInfoBar from './input/CreditInfoBar';
-import { PaymentPastDueLine } from './billing/PaymentPastDueBanner';
-import { paymentPastDueNoticeAtom } from '../atoms/profile';
-import DowngradeAcknowledgmentPage from './pages/DowngradeAcknowledgmentPage';
 import { store } from '../store';
 import { chatAccessGateAtom } from '../atoms/chatAccess';
 import { Spinner } from './icons/icons';
-import { threadWarningsAtom } from '../atoms/warnings';
 import PopupOverlayContainer from './PopupOverlayContainer';
-import { isMigratingDataAtom } from '../atoms/profile';
-import UpdateRequiredPage from './pages/UpdateRequiredPage';
 import { isFirstRunVisibleAtom } from '../atoms/firstRun';
 import WhereToStartPage from './pages/WhereToStartPage';
 import { whereToStartVisibleAtom } from '../atoms/whereToStart';
@@ -194,7 +181,6 @@ const Sidebar = ({ location, isWindow = false, header: headerOverride }: Sidebar
     // Input element is now a contenteditable div (Lexical editor) rather than
     // a textarea. Typed as HTMLElement so `.focus()` keeps working.
     const inputRef = useRef<HTMLElement | null>(null);
-    const loginEmailRef = useRef<HTMLInputElement>(null);
     const header = headerOverride ?? <Header isWindow={isWindow} />;
     // Two booleans rather than the runs behind them: subscribing to the runs
     // re-renders the whole shell on every frame of a streaming response.
@@ -210,26 +196,19 @@ const Sidebar = ({ location, isWindow = false, header: headerOverride }: Sidebar
         setMessagesContainer(node);
     }, []);
     const chatAccessGate = useAtomValue(chatAccessGateAtom);
-    const isMigratingData = useAtomValue(isMigratingDataAtom);
     const isThreadListView = useAtomValue(isThreadListViewAtom);
     const currentThreadId = useAtomValue(currentThreadIdAtom);
     const setIsThreadListView = useSetAtom(isThreadListViewAtom);
 
-    const allWarnings = useAtomValue(threadWarningsAtom);
-    const creditInfoWarning = allWarnings.findLast((w) => w.type === 'credit_info');
-    const pastDueNotice = useAtomValue(paymentPastDueNoticeAtom);
     const isFirstRunVisible = useAtomValue(isFirstRunVisibleAtom);
     const isWhereToStartVisible = useAtomValue(whereToStartVisibleAtom);
 
-    // Composer takeover: while the run blocks on a batch approval, a question
-    // or a credit confirmation, that panel replaces the composer entirely (the
+    // Composer takeover: while the run blocks on a batch approval, a table
+    // card or a question, that panel replaces the composer entirely (the
     // draft message atom is untouched, so the composer restores it afterwards).
-    // selectComposerTakeover is shared across clients and owns the precedence
-    // between the blocking states; this client reports all four of them.
     const pendingApprovalsMap = useAtomValue(pendingApprovalsAtom);
     const pendingQuestionsMap = useAtomValue(pendingQuestionsAtom);
     const pendingBatchApprovalsMap = useAtomValue(pendingBatchApprovalsAtom);
-    const pendingCreditConfirmationsMap = useAtomValue(pendingCreditConfirmationsAtom);
     const pendingTableCardsMap = useAtomValue(pendingTableCardsAtom);
     // A parked run's card the user set aside to write a message instead
     // gives the composer back.
@@ -239,7 +218,6 @@ const Sidebar = ({ location, isWindow = false, header: headerOverride }: Sidebar
         pendingApprovalCount: pendingApprovalsMap.size,
         batchApprovals: withoutSetAside(pendingBatchApprovalsMap, (approval) => approval.toolcallId, isThreadParked, setAsideParkedCards),
         tableCards: withoutSetAside(pendingTableCardsMap, (card) => card.toolcall_id, isThreadParked, setAsideParkedCards),
-        creditConfirmations: pendingCreditConfirmationsMap,
         questions: withoutSetAside(pendingQuestionsMap, (question) => question.toolcallId, isThreadParked, setAsideParkedCards),
     });
 
@@ -288,87 +266,15 @@ const Sidebar = ({ location, isWindow = false, header: headerOverride }: Sidebar
                 <div className="display-flex flex-1 items-center justify-center">
                     <div className="display-flex flex-col items-center gap-3">
                         <Spinner size={22}/>
-                        <span className="font-color-tertiary">
-                            {isMigratingData ? "Upgrading your data..." : "Loading..."}
-                        </span>
+                        <span className="font-color-tertiary">Loading...</span>
                     </div>
                 </div>
             </SidebarShell>
         );
     }
 
-    {/* Saved sign-in still being restored: Beaver does not know yet whether
-        the user is signed out, so the sign-in form must not show. */}
-    if (chatAccessGate === 'restoring') {
-        return (
-            <SidebarShell isWindow={isWindow}>
-                {header}
-                <SessionRestorePage />
-                <DialogContainer />
-            </SidebarShell>
-        );
-    }
-
-    {/* Login page — only when there is no session at all. */}
-    if (chatAccessGate === 'signed-out') {
-        return (
-            <SidebarShell isWindow={isWindow}>
-                {header}
-                <LoginPage emailInputRef={loginEmailRef} />
-                <DialogContainer />
-            </SidebarShell>
-        );
-    }
-
-    {/* Profile loading / connecting / offline / fatal-error page.
-        Authenticated but profile not yet loaded — renders before LoginPage was the bug
-        cause when a transient network failure cleared isProfileLoaded. */}
-    if (chatAccessGate === 'connecting') {
-        return (
-            <SidebarShell isWindow={isWindow}>
-                {header}
-                <ProfileLoadingPage />
-                <DialogContainer />
-            </SidebarShell>
-        );
-    }
-
-    {/* Update required page - blocks access until user updates */}
-    if (chatAccessGate === 'update-required') {
-        return (
-            <SidebarShell isWindow={isWindow}>
-                {header}
-                <UpdateRequiredPage />
-                <DialogContainer />
-            </SidebarShell>
-        );
-    }
-
-    {/* Plan transition: Downgrade acknowledgment page (Pro → Free) */}
-    if (chatAccessGate === 'downgrade-ack') {
-        return (
-            <SidebarShell isWindow={isWindow}>
-                {header}
-                <DowngradeAcknowledgmentPage />
-                <DialogContainer />
-            </SidebarShell>
-        );
-    }
-
-    {/* Onboarding page: shown until the account has authorized access. */}
-    if (chatAccessGate === 'onboarding') {
-        return (
-            <SidebarShell isWindow={isWindow}>
-                {header}
-                <FreeOnboardingPage />
-                <DialogContainer />
-            </SidebarShell>
-        );
-    }
-
     {/* First-run page (see isFirstRunVisibleAtom in firstRun.ts): a Dev Tools
-        preview, or a Free user in first run who cannot earn feature credits.
-        An account that can starts on the home screen with the task list. */}
+        preview. */}
     if (isFirstRunVisible) {
         return (
             <SidebarShell isWindow={isWindow}>
@@ -470,12 +376,6 @@ const Sidebar = ({ location, isWindow = false, header: headerOverride }: Sidebar
                                     key={composerTakeover.card.card_id}
                                     card={composerTakeover.card}
                                 />
-                            ) : composerTakeover.kind === 'credit-confirmation' ? (
-                                // key resets local decision state per confirmation
-                                <CreditConfirmationPanel
-                                    key={composerTakeover.confirmation.confirmationId}
-                                    confirmation={composerTakeover.confirmation}
-                                />
                             ) : composerTakeover.kind === 'question' ? (
                                 // key resets local answer state per question request
                                 <AskUserQuestionPanel
@@ -500,19 +400,6 @@ const Sidebar = ({ location, isWindow = false, header: headerOverride }: Sidebar
                         </div>
                     )}
                 </div>
-
-                {/* Credit info bar - always visible at bottom. In a chat, a failing
-                    payment takes the slot: it is usually why credits run low. The
-                    home screen shows its own card instead. */}
-                {isThreadView && pastDueNotice ? (
-                    <div className="flex-none px-2 pb-1 -mt-3">
-                        <PaymentPastDueLine notice={pastDueNotice} />
-                    </div>
-                ) : creditInfoWarning && (
-                    <div className="flex-none px-2 pb-1 -mt-3">
-                        <CreditInfoBar warning={creditInfoWarning} />
-                    </div>
-                )}
 
                 {/* Dialog Container */}
                 <DialogContainer />

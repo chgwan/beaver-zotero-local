@@ -97,17 +97,6 @@ describe('validateSelectedModelAtom in local mode', () => {
 
         expect(store.get(selectedModelAtom)?.id).toBe('custom-2');
     });
-
-    it('does not change cloud-mode behavior', () => {
-        zotero.Beaver = { localMode: false };
-        const store = createStore();
-        store.set(supportedModelsAtom, [hostedModel(), customModel()]);
-        store.set(selectedModelAtom, hostedModel());
-
-        store.set(validateSelectedModelAtom);
-
-        expect(store.get(selectedModelAtom)?.id).toBe('hosted-1');
-    });
 });
 
 describe('beaverDefaultModelAtom in local mode', () => {
@@ -129,13 +118,5 @@ describe('beaverDefaultModelAtom in local mode', () => {
         store.set(supportedModelsAtom, [hostedModel()]);
 
         expect(store.get(beaverDefaultModelAtom)).toBeNull();
-    });
-
-    it('does not change cloud-mode behavior', () => {
-        zotero.Beaver = { localMode: false };
-        const store = createStore();
-        store.set(supportedModelsAtom, [hostedModel(), customModel()]);
-
-        expect(store.get(beaverDefaultModelAtom)?.id).toBe('hosted-1');
     });
 });

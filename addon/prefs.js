@@ -169,20 +169,7 @@ pref("mcpServerEnabled", false);
 // its original name so users who opted in do not have to opt in again.
 pref("mcpCreateNoteToolEnabled", false);
 
-// Background extractor kill-switch (drains the background_jobs queue)
-pref("backgroundExtractorEnabled", true);
-// Kill switch: a PDF request that would queue behind the busy interactive
-// MuPDF worker may run on the idle background worker instead.
-pref("pdf.backgroundOverflow", true);
-// Whole-library producers are an explicit opt-in. The dispatcher above remains
-// enabled so user-initiated extraction jobs still work when this is off.
-pref("backgroundProcessingEnabled", false);
-pref("backgroundProcessingSearchInitialized", false);
-pref("backgroundProcessingWelcomeAck", false);
-pref("backgroundProcessingWelcomeDeferred", false);
-
 // Upgrade flags and pending version notifications
-pref("runEmbeddingFullDiff", false);
 pref("pendingVersionNotifications", "[]");
 
 // Size budget for the local document-extraction cache
@@ -210,12 +197,9 @@ pref("tables.openAfterCreate", true);
 // ten-minute ceiling on a request.
 pref("tables.fillWaitSeconds", 480);
 
-pref("cloudPreparationConsent", "");
-
-// Local mode: run the agent inside the plugin against the user's own provider
-// instead of Beaver's backend. Read once at plugin startup, so a change takes
-// effect on the next plugin reload, not mid-session.
-pref("localMode", false);
+// Local mode: Beaver Local always runs directly against the user's configured
+// provider without a Beaver account or backend.
+pref("localMode", true);
 // Round cap for one local run: how many tool-calling turns before the loop
 // stops and reports. 0 or unset uses the built-in default.
 pref("localMaxRounds", 0);

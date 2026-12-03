@@ -141,10 +141,9 @@ if (!parsed.options.lib || nonEsLibs.length > 0) {
 // widen the program.
 //
 // The transport roots are the modules no other package file imports: the
-// connection a host opens (`providerConnection` also pulls in `agentService`),
-// each backend client a host calls directly, and the three standalone helpers
-// (`threadService`, `agentActionQueue`, `attachmentLimits`). Everything else in
-// transport/ is reached from one of them.
+// provider connection and the two standalone helpers (`agentActionQueue`,
+// `attachmentLimits`). Everything else in transport/ is reached from one of
+// them or from protocol/run-state.
 //
 // `protocol/wordProtocol.ts` is a root for the same reason: it declares the op
 // envelope a Word client serves and the backend mirrors, so nothing inside the
@@ -162,9 +161,8 @@ if (!parsed.options.lib || nonEsLibs.length > 0) {
 //
 // `citations/atoms.ts` is a root on the same rule: it is the citation render
 // state a client reads and writes directly, and nothing else in the package
-// imports it. So is `transport/otp.ts`: a client's sign-in form calls it, and
-// nothing inside the package has a reason to send anyone a code, and
-// `layouts/table.ts`, the table model a client's table surface reads.
+// imports it. So is `layouts/table.ts`, the table model a client's table
+// surface reads.
 // `layouts/tableMutations.ts` is a root for the same reason as the table model
 // it edits: the mutation vocabulary is what a client (and the test corpus that
 // pins it) calls to change a stored table, and nothing inside the package
@@ -188,18 +186,8 @@ const entryPaths = [
   "src/protocol/agentProtocol.ts",
   "src/protocol/wordProtocol.ts",
   "src/transport/providerConnection.ts",
-  "src/transport/connectWithRetry.ts",
-  "src/transport/threadService.ts",
-  "src/transport/otp.ts",
   "src/transport/agentActionQueue.ts",
   "src/transport/attachmentLimits.ts",
-  "src/transport/clients/accountService.ts",
-  "src/transport/clients/chatService.ts",
-  "src/transport/clients/agentActionsService.ts",
-  "src/transport/clients/embeddingsService.ts",
-  "src/transport/clients/searchService.ts",
-  "src/transport/clients/diagnosticsService.ts",
-  "src/transport/clients/zoteroLibraryService.ts",
   "src/run-state/askUserQuestionAnswers.ts",
   "src/run-state/batchApprovalAnswers.ts",
   "src/run-state/batchProgress.ts",
@@ -212,7 +200,6 @@ const entryPaths = [
   "src/run-state/toolLabels.ts",
   "src/run-state/pendingQuestions.ts",
   "src/run-state/pendingApprovals.ts",
-  "src/run-state/pendingCreditConfirmations.ts",
   "src/run-state/pendingBatchApprovals.ts",
   "src/run-state/pendingTableCards.ts",
   "src/run-state/parkedRun.ts",
@@ -232,13 +219,15 @@ const entryPaths = [
   "src/layouts/tableEdit.ts",
   "src/protocol/tableFillProtocol.ts",
   "src/protocol/jobCallProtocol.ts",
-  "src/protocol/creditThreshold.ts",
   "src/run-state/jobCalls.ts",
   "src/layouts/tableCitations.ts",
   "src/layouts/tableExport.ts",
   "src/identity/itemLinks.ts",
   "src/identity/webPages.ts",
   "src/extract/pageLabels/printedPageLabels.ts",
+  "src/types/models.ts",
+  "src/types/threads.ts",
+  "src/types/apiErrors.ts",
 ].map((p) => path.join(pkgDir, p));
 
 const listed = parsed.fileNames.map((f) => path.resolve(f));

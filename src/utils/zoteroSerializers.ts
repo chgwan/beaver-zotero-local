@@ -3,8 +3,7 @@ import { serializeCollectionReadIdentity } from '../services/collections/collect
 import type { ContentKind } from '@beaver/agent-core/extract/document/shared/contentKinds';
 import { logger } from '@beaver/agent-core/platform/logger';
 import { AnnotationResultItem, NoteResultItem } from '@beaver/agent-core/protocol/agentProtocol';
-import type { ItemSearchResult } from '@beaver/agent-core/transport/clients/searchService';
-import { AttachmentDataHashedFields, AttachmentDataWithMimeType, AttachmentStub, BibliographicIdentifier, CollectionSummary, ItemData, ItemDataHashedFields, ItemStub, ItemSummary, ZoteroCollection, ZoteroCreator, ZoteroLibrary } from '@beaver/agent-core/types/zotero';
+import { AttachmentDataHashedFields, AttachmentDataWithMimeType, AttachmentStub, BibliographicIdentifier, CollectionSummary, ItemData, ItemDataHashedFields, ItemSearchResult, ItemStub, ItemSummary, ZoteroCollection, ZoteroCreator, ZoteroLibrary } from '@beaver/agent-core/types/zotero';
 import { getContentKind } from '../services/documentExtraction/attachmentResolution';
 import { skippedItemsManager } from '../services/skippedItemsManager';
 import { calculateObjectHash } from '../utils/hash';

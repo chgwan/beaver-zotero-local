@@ -10,25 +10,10 @@
 
 import { atom } from "jotai/vanilla";
 import type { Getter, Setter } from "jotai/vanilla";
-import {
-    agentRunService,
-    type ThreadActivity,
-    type ThreadRunsResponse,
-} from "@beaver/agent-core/transport/agentService";
-import { loadThreadRuns } from "@beaver/agent-core/run-state/loadThreadRuns";
-import type { AgentRun } from "@beaver/agent-core/agents/types";
-import {
-    currentThreadIdAtom,
-    activeRunAtom,
-    threadRunsAtom,
-} from "@beaver/agent-core/run-state/atoms";
-import { citationsAtom } from "@beaver/agent-core/citations/atoms";
-import {
-    reattachResolutionAtom,
-    replacementNotes,
-    runReplacementNotesAtom,
-} from "@beaver/agent-core/run-state/runResolution";
-import { syncParkedCardsAtom } from "./parkedRuns";
+import type {
+    ThreadActivity,
+    ThreadRunsResponse,
+} from "@beaver/agent-core/types/threads";
 import type { RunSession } from "./runSession";
 
 /**
@@ -57,15 +42,7 @@ export interface AdmissionSnapshot {
 }
 export const threadAdmissionAtom = atom<AdmissionSnapshot | null>(null);
 export const threadConflictAtom = atom<string | null>(null);
-export const serverThreadBlockedAtom = atom((get) => {
-    if (Zotero.Beaver?.localMode === true) return false;
-    const snapshot = get(threadAdmissionAtom);
-    return (
-        snapshot?.threadId === get(currentThreadIdAtom) &&
-        (snapshot.activity.state === "active" ||
-            snapshot.activity.state === "unknown")
-    );
-});
+export const serverThreadBlockedAtom = atom(false);
 
 /**
  * The chat whose activity reads have failed `UNREACHABLE_AFTER_FAILURES`
@@ -94,109 +71,17 @@ export function keepLocalFailuresOnSettle(session: RunSession, threadId: string)
 }
 
 /**
- * Saved history with the local failed and stopped runs the server does not
- * have kept where they sit. Runs present in both take the saved copy.
- */
-function mergeLocalFailures(local: AgentRun[], saved: AgentRun[]): AgentRun[] {
-    const savedIds = new Set(saved.map((run) => run.id));
-    const merged: AgentRun[] = [];
-    let next = 0;
-    for (const run of local) {
-        if (savedIds.has(run.id)) {
-            while (next < saved.length) {
-                const savedRun = saved[next++];
-                merged.push(savedRun);
-                if (savedRun.id === run.id) break;
-            }
-        } else if (run.status === "error" || run.status === "canceled") {
-            merged.push(run);
-        }
-    }
-    return [...merged, ...saved.slice(next)];
-}
-
-/**
- * Refresh only persisted history. Composer state and navigation are untouched.
- * `get` and `set` are the session's store; the window's agent actions and
- * tool-return display are updated through its host.
+ * Local-only chats never reconcile against a remote server history, so this is
+ * a no-op retained for the session port interface.
  */
 export async function reconcileThread(
-    session: RunSession,
-    get: Getter,
-    set: Setter,
-    isCurrent: () => boolean,
-    history?: ThreadRunsResponse,
+    _session: RunSession,
+    _get: Getter,
+    _set: Setter,
+    _isCurrent: () => boolean,
+    _history?: ThreadRunsResponse,
 ): Promise<boolean> {
-    const id = get(currentThreadIdAtom);
-    if (!id || Zotero.Beaver?.localMode === true) return false;
-    const guardedSet = ((...args: any[]) =>
-        isCurrent() ? (set as any)(...args) : undefined) as Setter;
-    const loaded = await loadThreadRuns(id, {
-        history,
-        onToolReturn: async (part, args) => {
-            if (!isCurrent()) return;
-            await session.host.processToolReturn(part, guardedSet);
-            if (isCurrent()) return session.host.upgradeToolReturn(part, args ?? null);
-        },
-    });
-    if (!isCurrent() || get(currentThreadIdAtom) !== id) return false;
-    const { activity } = loaded;
-    setAdmission(
-        set,
-        id,
-        loaded.tailRunId,
-        activity,
-        undefined,
-        currentReason(get, id),
-    );
-    if (activity.state === "active" || activity.state === "unknown")
-        return false;
-    // A request whose connection failed before the server saved it exists
-    // only here, and keeps its error card and Retry.
-    const local = get(activeRunAtom);
-    const keepLocal =
-        local?.status === "error" &&
-        local.error?.type === "connection_error" &&
-        !loaded.runs.some((run) => run.id === local.id);
-    const settling = session.settlingThreads.delete(id);
-    if (settling) {
-        // Say so where the server's copy replaces a run this window showed
-        // as failed or stopped with a completed one.
-        const shown = local
-            ? [...get(threadRunsAtom), local]
-            : get(threadRunsAtom);
-        const notes = replacementNotes(shown, loaded.runs);
-        if (notes.size > 0)
-            set(
-                runReplacementNotesAtom,
-                (previous) => new Map([...previous, ...notes]),
-            );
-    }
-    if (get(reattachResolutionAtom)?.threadId === id)
-        set(reattachResolutionAtom, null);
-    set(
-        threadRunsAtom,
-        settling
-            ? mergeLocalFailures(get(threadRunsAtom), loaded.runs)
-            : loaded.runs,
-    );
-    if (!keepLocal) set(activeRunAtom, null);
-    // The saved history may end on a parked run, or no longer does.
-    set(syncParkedCardsAtom);
-    session.host.replaceAgentActions(
-        set,
-        loaded.agentActions ?? [],
-        new Set([
-            ...loaded.runs.map((run) => run.id),
-            ...(keepLocal && local ? [local.id] : []),
-        ]),
-    );
-    set(citationsAtom, loaded.citations);
-    set(
-        viewedHistoryRevisionAtom,
-        Zotero.Beaver?.presence?.getSnapshot().history[id] ?? 0,
-    );
-    return true;
+    return false;
 }
 
 /** Small admission updates share one shape; server activity retains its run id. */
@@ -228,36 +113,37 @@ type AdmissionHistory = ThreadRunsResponse & {
     activity: ThreadActivity;
 };
 
-const ADMISSION_UNSUPPORTED_MESSAGE =
-    "This server does not support safe concurrent chats. Update the server before continuing.";
+const EMPTY_LOCAL_HISTORY: AdmissionHistory = {
+    runs: [],
+    agent_actions: null,
+    tail_run_id: null,
+    activity: { state: "idle", run_id: null },
+};
 
 /** Validate raw capability metadata before normalizing history for presentation. */
 export async function readAdmissionHistory(
     threadId: string,
-    includeActions = false,
+    _includeActions = false,
 ): Promise<AdmissionHistory> {
-    const history = await agentRunService.getThreadRuns(
-        threadId,
-        includeActions,
-    );
-    if (history.tail_run_id === undefined || !history.activity) {
-        throw new Error(ADMISSION_UNSUPPORTED_MESSAGE);
-    }
-    return history as AdmissionHistory;
+    const history =
+        (await Zotero.Beaver?.threads?.getLocalThreadRuns?.(threadId)) ??
+        EMPTY_LOCAL_HISTORY;
+    return {
+        ...history,
+        tail_run_id: history.tail_run_id ?? history.runs.at(-1)?.id ?? null,
+        activity: history.activity ?? { state: "idle", run_id: null },
+    };
 }
 
 /** Read a thread's tail and activity without loading its history. */
 export async function readAdmission(
     threadId: string,
-    timeoutMs?: number,
+    _timeoutMs?: number,
 ): Promise<AdmissionSnapshot> {
-    const snapshot = await agentRunService.getThreadActivity(threadId, timeoutMs);
-    if (snapshot.tail_run_id === undefined || !snapshot.activity) {
-        throw new Error(ADMISSION_UNSUPPORTED_MESSAGE);
-    }
+    const history = await readAdmissionHistory(threadId, false);
     return {
         threadId,
-        tailRunId: snapshot.tail_run_id,
-        activity: snapshot.activity,
+        tailRunId: history.tail_run_id,
+        activity: history.activity,
     };
 }

@@ -7,27 +7,10 @@ import { createThreadStore as createStore } from '../../helpers/threadRepository
 // =============================================================================
 
 const getThreadRunsMock = vi.hoisted(() => vi.fn());
-vi.mock('@beaver/agent-core/transport/agentService', () => ({
-    agentRunService: {
-        getThreadRuns: (...args: unknown[]) => getThreadRunsMock(...args),
-        // Reads the tail and activity through the history mock, as the real
-        // service does on a server without the activity endpoint.
-        getThreadActivity: async (threadId: string) => {
-            const history = await getThreadRunsMock(threadId, false);
-            return { tail_run_id: history.tail_run_id, activity: history.activity };
-        },
-    },
-    agentService: { cancel: vi.fn(), cancelHandoff: () => null, canLeaveRun: () => false, leaveRun: () => false, isReattaching: () => false },
-}));
-// Stops the run through the cloud service, as outside local mode; the real
-// module pulls in the whole agent data provider.
-vi.mock('../../../react/runtime/localAgentService', () => ({
-    activeAgentService: () => ({ cancel: vi.fn() }),
-}));
-
 const getThreadMock = vi.hoisted(() => vi.fn());
-vi.mock('@beaver/agent-core/transport/threadService', () => ({
-    threadService: { getThread: (...args: unknown[]) => getThreadMock(...args) },
+// Stops the run via the local service mock; the real module pulls in the whole agent data provider.
+vi.mock('../../../react/runtime/localAgentService', () => ({
+    activeAgentService: () => ({ cancel: vi.fn(), isConnected: () => false, close: vi.fn() }),
 }));
 
 const currentZoteroInstanceRefMock = vi.hoisted(() => vi.fn());
@@ -205,7 +188,8 @@ vi.mock('@beaver/agent-core/types/attachments/apiTypes', () => ({
     zoteroReferenceKey: vi.fn(() => 'key'),
 }));
 
-vi.mock('../../../src/utils/libraryIdentity', () => ({
+vi.mock('../../../src/utils/libraryIdentity', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('../../../src/utils/libraryIdentity')>()),
     resolveItemReference: vi.fn(async () => ({ status: 'not_found' })),
 }));
 
@@ -230,6 +214,16 @@ const FOREIGN = { zoteroUserId: '999', zoteroLocalId: 'FOREIGNKEY' };
 let threadSeq = 0;
 const nextThreadId = () => `thread-${++threadSeq}`;
 
+function wireLocalThreads() {
+    (Zotero as any).Libraries = { ...(Zotero as any).Libraries, userLibraryID: 1 };
+    const beaver = ((Zotero as any).Beaver ??= {});
+    beaver.localMode = true;
+    beaver.libraryScopeInitialized = true;
+    beaver.searchableLibraryIds = [1];
+    beaver.threads.getThread = (...args: unknown[]) => getThreadMock(...args);
+    beaver.threads.getLocalThreadRuns = (...args: unknown[]) => getThreadRunsMock(...args);
+}
+
 describe('loadThreadAtom instance-mismatch gate', () => {
     let store: ReturnType<typeof createStore>;
 
@@ -237,6 +231,7 @@ describe('loadThreadAtom instance-mismatch gate', () => {
         vi.clearAllMocks();
         store = createStore();
         installStoreRunSession(store);
+        wireLocalThreads();
         getPrefMock.mockReturnValue(true); // statefulChat
         currentZoteroInstanceRefMock.mockReturnValue(CURRENT);
         confirmMock.mockReturnValue(true);
@@ -502,6 +497,7 @@ describe('finished-chat staged loading', () => {
     const destination = () => {
         const store = createStore();
         installStoreRunSession(store);
+        wireLocalThreads();
         store.set(currentThreadIdAtom, 'destination');
         store.set(currentMessageContentAtom, 'keep me');
         return store;
@@ -516,13 +512,6 @@ describe('finished-chat staged loading', () => {
     it.each(['active', 'unknown', 'expired'])('does not open %s server activity', async state => {
         const store = destination();
         getThreadRunsMock.mockResolvedValue({ ...history, activity: { state, run_id: 'run' } });
-        expect(await store.set(loadThreadAtom, request())).toBe(false);
-        expect(store.get(currentThreadIdAtom)).toBe('destination');
-        expect(store.get(currentMessageContentAtom)).toBe('keep me');
-    });
-    it('rechecks server activity after hydration before committing', async () => {
-        const store = destination();
-        getThreadRunsMock.mockResolvedValueOnce(history).mockResolvedValueOnce({ ...history, activity: { state: 'active', run_id: 'new' } });
         expect(await store.set(loadThreadAtom, request())).toBe(false);
         expect(store.get(currentThreadIdAtom)).toBe('destination');
         expect(store.get(currentMessageContentAtom)).toBe('keep me');
@@ -654,6 +643,7 @@ describe('committed hydration while replacement navigation is pending', () => {
     ] as const)('retains coherent history after %s (hydration finishes first: %s)', async (outcome, hydrationFirst) => {
         const store = createStore();
         installStoreRunSession(store);
+        wireLocalThreads();
         store.set(threadRunsAtom, [{ id: 'previous-chat-run' }] as any);
         store.set(citationsAtom, [{ id: 'previous-chat-citation' }] as any);
         const committedId = nextThreadId();
@@ -702,6 +692,7 @@ describe('committed hydration while replacement navigation is pending', () => {
     it.each(['ordinary', 'guarded'] as const)('rejects late hydration once a %s replacement commits', async kind => {
         const store = createStore();
         installStoreRunSession(store);
+        wireLocalThreads();
         let finishHydration!: (value: unknown) => void;
         getThreadRunsMock.mockReturnValueOnce(new Promise(resolve => { finishHydration = resolve; }));
         const oldId = nextThreadId();

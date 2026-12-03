@@ -9,12 +9,11 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('@beaver/agent-core/transport/supabaseClient', () => ({ supabase: { auth: {} } }));
 vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
 vi.mock('../../../react/runtime/windowRuntime', () => ({ tryGetWindowRuntime: () => undefined }));
 
 import type { AgentRun } from '@beaver/agent-core/agents/types';
-import type { AgentService } from '@beaver/agent-core/transport/agentService';
+import type { AgentRunTransport } from '@beaver/agent-core/types/threads';
 import { fakeRunHost } from '../../helpers/runSession';
 
 /** One realm's copy of the modules a session and its window use. */
@@ -41,7 +40,7 @@ function run(id: string, status: AgentRun['status']): AgentRun {
     } as unknown as AgentRun;
 }
 
-describe('a session in another realm', () => {
+describe('a session in another realm', { timeout: 30_000 }, () => {
     let plugin: Awaited<ReturnType<typeof loadRealm>>;
     let win: Awaited<ReturnType<typeof loadRealm>>;
     let session: InstanceType<typeof plugin.runSession.RunSession>;
@@ -55,7 +54,7 @@ describe('a session in another realm', () => {
         win = await loadRealm();
         session = new plugin.runSession.RunSession(
             plugin.jotai.createStore(),
-            { close: vi.fn() } as unknown as AgentService,
+            { close: vi.fn() } as unknown as AgentRunTransport,
             fakeRunHost(),
         );
         win.runSession.installSessionPort(plugin.sessionPort.createSessionPort(session));
@@ -66,7 +65,7 @@ describe('a session in another realm', () => {
             win.sessionState.sessionStateAtoms(),
             () => null,
         ).detach;
-    });
+    }, 30_000);
 
     afterEach(() => detach());
 

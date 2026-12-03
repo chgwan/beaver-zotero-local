@@ -11,14 +11,9 @@
  * Esbuild-safe: no `react/*` imports, no bare `addon`.
  */
 
-import { ApiService } from '@beaver/agent-core/transport/apiService';
 import { coordinateLibraryMutation } from '../libraryMutations';
 
-const RECORD_PATH = '/api/v1/external-references';
-/** The backend fetches the live registry record; give it room, but never wait forever. */
-const RECORD_TIMEOUT_MS = 45_000;
-
-/** The backend's rendering of one registry record. */
+/** The rendered HTML shape of a registry record. */
 export interface RecordSnapshotResponse {
     external_id: string;
     title?: string | null;
@@ -28,33 +23,11 @@ export interface RecordSnapshotResponse {
     data_as_of?: string | null;
 }
 
-class RecordSnapshotApi extends ApiService {
-    fetchRecord(externalId: string): Promise<RecordSnapshotResponse> {
-        return this.get<RecordSnapshotResponse>(
-            `${RECORD_PATH}/${encodeURIComponent(externalId)}/record`,
-            { timeoutMs: RECORD_TIMEOUT_MS },
-        );
-    }
-}
-
-let api: RecordSnapshotApi | null = null;
-
-function client(): RecordSnapshotApi {
-    api ??= new RecordSnapshotApi();
-    return api;
-}
-
 /**
- * The rendered record for `externalId`. Throws when the backend fails (404
- * unknown record, 503 registry unavailable, 400 no record document) or
- * answers without HTML.
+ * Remote registry record rendering is unavailable in local-only mode.
  */
 export async function fetchRecordSnapshot(externalId: string): Promise<RecordSnapshotResponse> {
-    const record = await client().fetchRecord(externalId);
-    if (!record || typeof record.html !== 'string' || !record.html.trim()) {
-        throw new Error(`The record of ${externalId} came back empty`);
-    }
-    return record;
+    throw new Error(`Registry record snapshots are unavailable in local-only mode (${externalId})`);
 }
 
 export interface SaveRecordSnapshotOptions {

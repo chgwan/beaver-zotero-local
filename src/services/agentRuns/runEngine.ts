@@ -20,27 +20,24 @@ import {
     threadAdmissionAtom,
     threadConflictAtom,
     serverThreadBlockedAtom,
-    readAdmission,
-    readAdmissionHistory,
     setAdmission,
-    reconcileThread,
-    keepLocalFailuresOnSettle,
-    type AdmissionWaitReason,
 } from './threadAdmission';
-import { reattachResolutionAtom } from "@beaver/agent-core/run-state/runResolution";
 import { acquireWriter, assertWriter, bindWriter, currentWriter, ownsWriter, releaseWriter, type WriterLease } from './threadWriter';
 import { viewedHistoryRevisionAtom } from './threadAdmission';
-import { getCredentialGeneration, assertCredentialGeneration } from '@beaver/agent-core/transport/credentials';
 import { getLibraryRevocations } from '../agentDataProvider/utils';
-import { getSearchIndexState } from '../searchIndexState';
 import { atom, Getter, Setter, type WritableAtom } from 'jotai/vanilla';
-import { CONNECT_MAX_ATTEMPTS, connectWithRetry, reattachWithRetry } from '@beaver/agent-core/transport/connectWithRetry';
-import { reportConnectionFailure } from '@beaver/agent-core/transport/clients/diagnosticsService';
 import {
+    baselineConnectionEvidence,
     ConnectionFailureEvidence,
     presentConnectionFailure,
-    REATTACH_FAILED_MESSAGE,
 } from '@beaver/agent-core/transport/connectionFailure';
+
+const getCredentialGeneration = (): number => Zotero.Beaver?.account?.getGeneration() ?? 0;
+const assertCredentialGeneration = (generation: number): void => {
+    if (generation !== getCredentialGeneration()) {
+        throw Object.assign(new Error('Account changed'), { code: 'ACCOUNT_CHANGED' });
+    }
+};
 import {
     WSCallbacks,
     AgentRunRequest,
@@ -62,8 +59,6 @@ import {
     WSAskUserQuestionRequest,
     WSBatchApprovalRequest,
     WSBatchApprovalStale,
-    WSCreditConfirmationRequest,
-    WSCreditConfirmationStale,
     AskUserQuestionAnswer,
     BatchApprovalMode,
     askUserQuestionResponse,
@@ -71,13 +66,10 @@ import {
     deferredApprovalResponse,
     WSStreamingDoneEvent,
     WSThreadNameEvent,
-    WSReattachingInfo,
-    WSReattachedInfo,
-    WSReattachFailedInfo,
     WSUndeliveredActionsInfo,
     ChargingPermissions,
+    ZOTERO_AGENT_NAME,
 } from '@beaver/agent-core/protocol/agentProtocol';
-import { threadService } from '@beaver/agent-core/transport/threadService';
 import { logger } from '@beaver/agent-core/platform/logger';
 import type { ModelConfig } from '@beaver/agent-core/types/models';
 import { getPref } from '../../utils/prefs';
@@ -101,7 +93,6 @@ import {
 import { isJobDeferral, type WSJobWaitResponse } from '@beaver/agent-core/protocol/jobCallProtocol';
 import { jobWaitAtom, settleJobWait } from './jobWait';
 import { citationsAtom } from '@beaver/agent-core/citations/atoms';
-import { CITATION_TAG_PATTERN } from '@beaver/agent-core/citations/citationGrammar';
 import { runCitations, type Citation } from '@beaver/agent-core/types/citations';
 import {
     toAgentAction,
@@ -121,12 +112,6 @@ import {
     removePendingQuestionAtom,
     clearAllPendingQuestionsAtom,
 } from '@beaver/agent-core/run-state/pendingQuestions';
-import {
-    pendingCreditConfirmationsAtom,
-    addPendingCreditConfirmationAtom,
-    removePendingCreditConfirmationAtom,
-    clearAllPendingCreditConfirmationsAtom,
-} from '@beaver/agent-core/run-state/pendingCreditConfirmations';
 import {
     addPendingBatchApprovalAtom,
     pendingBatchApprovalsAtom,
@@ -158,7 +143,6 @@ import {
 import { isCreateCard, isFillCard } from '@beaver/agent-core/protocol/tableCardProtocol';
 import type { WSTableCardRequest, WSTableCardResponse, WSTableCardStale } from '@beaver/agent-core/protocol/tableCardProtocol';
 import { removedRunsWroteTables, tableRecordFromMetadata } from '@beaver/agent-core/run-state/tableResults';
-import { readCreditThreshold } from '../../utils/creditThreshold';
 import { isToolResultView } from '@beaver/agent-core/run-state/toolResultViews';
 import { selectLiveBatchProgress } from '@beaver/agent-core/run-state/batchProgress';
 import {
@@ -172,6 +156,8 @@ import {
 import type { CreateItemResultData } from '@beaver/agent-core/types/agentActions/items';
 import { appendRunIfMissing, continuationOfferFor, findResumeChainRoot, findRunForResume, hasOnlyThinkingParts, lingeringCompletedRun, resolveErrorRunId, toRunError } from '@beaver/agent-core/run-state/runResumeHelpers';
 import { prewarmMuPDFWorker } from '../../beaver-extract';
+import { deriveThreadTitle, type LocalThreadMeta } from '../threads/localThreadStore';
+import { currentZoteroInstanceRef } from '../../utils/zoteroInstanceIdentity';
 import { getRunSession, getSessionPort, ownSessionOf, sessionOf, type RetryCommit, type RunSession } from './runSession';
 import { registerSessionAction } from './sessionActions';
 import type { UndoConfirmResult } from './runHost';
@@ -179,7 +165,30 @@ import type { UndoConfirmResult } from './runHost';
 // =============================================================================
 // Helper Functions
 
-const isLocalMode = (): boolean => Zotero.Beaver?.localMode === true;
+function buildLocalThreadMeta(threadId: string, run: AgentRun): LocalThreadMeta {
+    const identity = currentZoteroInstanceRef();
+    return {
+        threadId,
+        initialTitle: deriveThreadTitle(run.user_prompt?.content ?? ''),
+        zoteroUserId: identity?.zoteroUserId ?? null,
+        zoteroLocalId: identity?.zoteroLocalId ?? null,
+        agentName: run.agent_name ?? ZOTERO_AGENT_NAME,
+    };
+}
+
+function persistLocalRun(session: RunSession, run: AgentRun | null | undefined): void {
+    if (!run) return;
+    const threadId = run.thread_id || session.store.get(currentThreadIdAtom);
+    if (!threadId) return;
+    const threads = Zotero.Beaver?.threads;
+    if (!threads?.saveLocalRun) return;
+    const runToSave: AgentRun = run.thread_id === threadId ? run : { ...run, thread_id: threadId };
+    void threads
+        .saveLocalRun(buildLocalThreadMeta(threadId, runToSave), runToSave)
+        .catch((error) => {
+            logger(`persistLocalRun: Failed to save run ${run.id} on thread ${threadId}: ${error}`, 1);
+        });
+}
 // =============================================================================
 
 /**
@@ -358,76 +367,6 @@ export function retryCommitInFlight(get: Getter, logPrefix: string): boolean {
     return true;
 }
 
-function reportTruncateConflict(
-    session: RunSession,
-    set: Setter, threadId: string, tailRunId: string | null,
-    outcome: 'refused' | 'busy', automatic: boolean,
-): void {
-    set(retryPendingRunIdAtom, null);
-    set(isWSChatPendingAtom, false);
-    set(threadConflictAtom, outcome === 'busy' ? 'thread_busy' : 'thread_tail_mismatch');
-    if (outcome === 'busy') setAdmission(set, threadId, tailRunId, 'unknown');
-    session.host.notify(set, {
-        type: 'warning',
-        title: !automatic && outcome === 'busy' ? 'Response still settling' : 'Chat changed elsewhere',
-        text: automatic
-            ? 'The response was not retried automatically. Refresh the chat and retry explicitly. Your draft and attachments are preserved.'
-            : 'The retry was not sent. Your draft and attachments are preserved. Refresh the chat and retry explicitly.',
-        expire: false,
-    });
-}
-
-/**
- * Commit a retry's removal on the backend before anything local changes.
- *
- * This ordering is what the retry design hangs on: no run leaves the screen
- * and no Zotero change is undone until the backend confirms the deletion.
- * On 'failed' and 'refused' the caller must leave local state untouched —
- * client and server still agree, because neither moved.
- *
- * `expectedTailRunId` names the run the client expects to survive as the
- * thread's last (null when the whole thread is removed); the backend refuses
- * when the actual survivor differs, which catches a thread rewritten by
- * another client even when every named run is already gone.
- *
- * The transport already re-POSTs once on network-shaped failures (the
- * endpoint is idempotent), so 'failed' here means the retry genuinely could
- * not reach the backend.
- */
-async function truncateThreadOnServer(
-    threadId: string,
-    removedRunIds: string[],
-    expectedTailRunId: string | null,
-    logPrefix: string,
-): Promise<'ok' | 'refused' | "busy" | 'failed'> {
-    try {
-        const report = await threadService.truncateThread(
-            threadId,
-            removedRunIds,
-            expectedTailRunId,
-        );
-        if (report.reason) {
-            logger(
-                `${logPrefix}: truncation refused (${report.reason}) — thread rewritten elsewhere ` +
-                    `(named ${removedRunIds.length}, refused ${report.refused_run_ids.length})`,
-                1,
-            );
-            return 'refused';
-        }
-        logger(
-            `${logPrefix}: truncation confirmed ` +
-                `(deleted ${report.deleted_run_ids.length} of ${removedRunIds.length} named run(s))`,
-            1,
-        );
-        return 'ok';
-    } catch (error) {
-        if ((error as { code?: string })?.code === "thread_busy") return "busy";
-        if (isThreadConflict(error)) return "refused";
-        logger(`${logPrefix}: truncation failed: ${error}`, 1);
-        return 'failed';
-    }
-}
-
 /** What an abandoned automatic retry tells the user. */
 const AUTO_RETRY_ABANDONED_TEXT =
     'Beaver was retrying a failed response when you switched chats, so the retry was not sent. '
@@ -556,10 +495,9 @@ function createAgentRunShell(
     // build no longer sets are left to their default on a backend old enough to
     // read them, so such a backend asks per tool and keeps pausing long runs
     // rather than charging silently.
-    const confirmCredits = getPref('confirmCredits');
     const permissions: ChargingPermissions = {
-        confirm_credits: confirmCredits,
-        credit_confirm_threshold: confirmCredits ? readCreditThreshold() : null,
+        confirm_credits: false,
+        credit_confirm_threshold: null,
         ...permissionsOverride,
     };
 
@@ -825,53 +763,11 @@ async function startAutoRetryRunOwned(
         set(isWSChatPendingAtom, true);
 
         if (runIdsToRemove.length > 0) {
-            // Commit the removal on the backend before anything local changes.
-            // A thread the backend never named has nothing persisted to
-            // truncate, but its runs still have to leave the local view.
             if (threadId) {
-                let persistedRunIds: Set<string> | undefined;
-                if (Zotero.Beaver?.presence && !isLocalMode()) {
-                    const observed = get(threadAdmissionAtom);
-                    const generation = getCredentialGeneration();
-                    const writer = currentWriter(session);
-                    const history = await readAdmissionHistory(threadId);
-                    assertCredentialGeneration(generation);
-                    assertWriter(session, writer);
-                    if (abandonReplacementIfThreadChanged(session, get, set, {
-                        navSeqBeforeAwait,
-                        pendingRetryRunId: failedRunId,
-                        logPrefix,
-                        popupText: AUTO_RETRY_ABANDONED_TEXT,
-                    })) return;
-                    persistedRunIds = new Set(history.runs.map(run => run.id));
-                    const localPersisted = threadRuns.filter(run =>
-                        persistedRunIds!.has(run.id) ||
-                        (run.status !== 'error' && run.status !== 'canceled'));
-                    // Unsaved failures can sit between saved turns. Only saved
-                    // runs define the server's suffix and surviving tail.
-                    const matches = observed?.threadId === threadId
-                        && (observed.tailRunId === history.tail_run_id ||
-                            (observed.unconfirmedRunId === history.tail_run_id &&
-                                (!observed.tailRunId || persistedRunIds.has(observed.tailRunId))))
-                        && localPersisted.length === history.runs.length
-                        && localPersisted.every((run, index) => run.id === history.runs[index].id);
-                    if (history.activity.state === 'active' || !matches) {
-                        reportTruncateConflict(session, set, threadId, observed?.tailRunId ?? null,
-                            history.activity.state === 'active' ? 'busy' : 'refused', true);
-                        return;
-                    }
-                }
-                const survivingRuns = threadRuns.slice(0, truncateFromIndex)
-                    .filter(run => !persistedRunIds || persistedRunIds.has(run.id));
+                const survivingRuns = threadRuns.slice(0, truncateFromIndex);
                 const expectedTailRunId = survivingRuns.at(-1)?.id ?? null;
-                const persistedRemovals = runIdsToRemove.filter(id => !persistedRunIds || persistedRunIds.has(id));
                 commit = beginRetryCommit(session, failedRunId);
-                const outcome = persistedRemovals.length && !isLocalMode() ? await truncateThreadOnServer(
-                    threadId,
-                    persistedRemovals,
-                    expectedTailRunId,
-                    logPrefix,
-                ) : 'ok';
+                await Zotero.Beaver?.threads?.truncateLocalRuns?.(threadId, runIdsToRemove);
                 if (abandonReplacementIfThreadChanged(session, get, set, {
                     navSeqBeforeAwait,
                     pendingRetryRunId: failedRunId,
@@ -879,13 +775,6 @@ async function startAutoRetryRunOwned(
                     popupText: AUTO_RETRY_ABANDONED_TEXT,
                 })) {
                     return;
-                }
-                if (outcome === 'refused' || outcome === "busy") {
-                    reportTruncateConflict(session, set, threadId, expectedTailRunId, outcome, true);
-                    return;
-                }
-                if (outcome === 'failed') {
-                    throw new Error('Failed to automatically retry run');
                 }
                 setAdmission(set, threadId, expectedTailRunId, "idle");
             }
@@ -998,10 +887,8 @@ export const stoppingPreviousRunAtom = atom(false);
  * Whether the open chat's run is reconnecting and can be left without being
  * stopped: switching chats then leaves it to the server rather than stopping it.
  */
-export function canLeaveReconnectingRun(get: Getter, session: RunSession = getRunSession()): boolean {
-    if (isLocalMode()) return false;
-    const run = get(activeRunAtom);
-    return !!run && isRunActive(run) && session.agentService.canLeaveRun(run.id);
+export function canLeaveReconnectingRun(_get: Getter, _session: RunSession = getRunSession()): boolean {
+    return false;
 }
 
 /**
@@ -1057,7 +944,6 @@ export const prepareForNewRunAtom = sessionAction('prepareForNewRun',(_get, set,
         set(clearAllPendingBatchApprovalsAtom);
         set(clearAllPendingTableCardsAtom);
     }
-    set(clearAllPendingCreditConfirmationsAtom);
     set(clearApprovalResponseIntentsAtom);
     set(clearStaleApprovalsAtom);
     set(clearRunApprovalPolicyAtom);
@@ -1094,7 +980,6 @@ function settleLiveCardAnswers(set: Setter, parked: boolean): void {
  * comes back too. Every other card closes with the run.
  */
 function settleRunCards(get: Getter, set: Setter): void {
-    set(clearAllPendingCreditConfirmationsAtom);
     set(clearRunApprovalPolicyAtom);
     set(parkedAnswersInFlightAtom, new Set<string>());
     set(liveCardAnswersAtom, new Map());
@@ -1143,118 +1028,52 @@ export function findToolCallName(run: AgentRun | null, toolCallId: string): stri
     return null;
 }
 
-/** How a reattach after a lost connection ended, for the failure report. */
-interface ReattachOutcome {
-    /** `reattached`, `gave_up`, or `fallback:<reason>`. */
-    outcome: string;
-    gapMs: number;
-    /** Sockets opened to reattach the run. */
-    attempts: number;
-    /** Sockets the run lost, the first loss included. */
-    losses: number;
-    /** The server ended the run and saved what it had, so it can be continued. */
-    resumable?: boolean;
-}
-
-/** `gave_up` when the client ran out of time, `fallback:<reason>` otherwise. */
-function reattachFailureOutcome(info: WSReattachFailedInfo): ReattachOutcome {
-    return {
-        outcome: info.reason === 'gave_up' ? 'gave_up' : `fallback:${info.reason}`,
-        gapMs: info.gapMs,
-        attempts: info.attempts,
-        losses: info.losses,
-        // `expired` means the run ended on the server, which saves it the way
-        // any interrupted run is saved.
-        resumable: info.reason === 'expired',
-    };
-}
-
-/**
- * Make the open chat wait for the server to finish with a run this window lost
- * track of. Marking its admission unknown blocks new sends and starts the
- * admission poller, which loads the saved history once the server is idle, so
- * the run ends up shown as the server finished it (completed, or interrupted
- * with Continue) rather than as this window last saw it.
- */
-function awaitServerSettlement(session: RunSession, set: Setter, reason: AdmissionWaitReason): void {
-    if (isLocalMode()) return;
-    const threadId = session.store.get(currentThreadIdAtom);
-    if (!threadId) return;
-    const admission = session.store.get(threadAdmissionAtom);
-    const known = admission?.threadId === threadId ? admission : null;
-    // Failed and stopped requests the server never saved stay on screen.
-    keepLocalFailuresOnSettle(session, threadId);
-    // The run this window lost shows a neutral "checking" state rather than
-    // its connection error while the server is asked how it ended.
-    const runId = session.store.get(activeRunAtom)?.id;
-    if (reason === 'reattach_failed' && runId) {
-        set(reattachResolutionAtom, { threadId, runId, since: Date.now() });
-    }
-    setAdmission(set, threadId, known?.tailRunId ?? null, 'unknown', known?.unconfirmedRunId, reason);
-}
-
-function surfaceAndDiagnoseConnectionFailure(
+function surfaceConnectionFailure(
     session: RunSession,
     set: Setter,
     runId: string,
     evidence: ConnectionFailureEvidence,
-    connectAttempts?: number,
-    reattach?: ReattachOutcome,
 ): void {
-    const applyPresentation = (
-        diagnostic?: Awaited<ReturnType<typeof reportConnectionFailure>>,
-    ) => {
-        const presentation = presentConnectionFailure(evidence, diagnostic);
-        const message = reattach ? REATTACH_FAILED_MESSAGE : presentation.message;
-        // The diagnostic POST can take several seconds; if the user retried in
-        // the meantime, this run is no longer active and the refined
-        // presentation must not resurface its error over the new run's state.
-        const activeId = session.store.get(activeRunAtom)?.id ?? null;
-        if (activeId !== runId) return;
-        set(wsErrorAtom, (current) =>
-            current?.type && current.type !== 'connection_error'
-                ? current
-                : current?.run_id && current.run_id !== runId
-                  ? current
-                  : {
-                        event: 'error',
-                        type: 'connection_error',
-                        message,
-                        run_id: runId,
-                        is_retryable: true,
-                    },
-        );
-        set(activeRunAtom, (prev) =>
+    const presentation = presentConnectionFailure(evidence);
+    const activeId = session.store.get(activeRunAtom)?.id ?? null;
+    if (activeId !== runId) return;
+    set(wsErrorAtom, (current) =>
+        current?.type && current.type !== 'connection_error'
+            ? current
+            : current?.run_id && current.run_id !== runId
+              ? current
+              : {
+                    event: 'error',
+                    type: 'connection_error',
+                    message: presentation.message,
+                    run_id: runId,
+                    is_retryable: true,
+                },
+    );
+    let failedRun: AgentRun | null = null;
+    set(activeRunAtom, (prev) => {
+        if (
             prev?.id === runId &&
             (prev.status === 'in_progress' ||
                 prev.status === 'awaiting_deferred' ||
                 (prev.status === 'error' && prev.error?.type === 'connection_error'))
-                ? {
-                      ...prev,
-                      status: 'error',
-                      error: {
-                          type: 'connection_error',
-                          message,
-                          user_facing_details: presentation.details,
-                          is_retryable: true,
-                          ...(reattach?.resumable ? { is_resumable: true } : {}),
-                      },
-                  }
-                : prev,
-        );
-    };
-
-    applyPresentation();
-    // Refine the error card once the reachability check finishes.
-    void reportConnectionFailure({
-        evidence,
-        run_id: runId,
-        connect_attempts: connectAttempts ?? null,
-        reattach_outcome: reattach?.outcome ?? null,
-        reattach_gap_ms: reattach?.gapMs ?? null,
-        reattach_attempts: reattach?.attempts ?? null,
-        reattach_losses: reattach?.losses ?? null,
-    }).then((diagnostic) => applyPresentation(diagnostic));
+        ) {
+            const nextRun: AgentRun = {
+                ...prev,
+                status: 'error',
+                error: {
+                    type: 'connection_error',
+                    message: presentation.message,
+                    user_facing_details: presentation.details,
+                    is_retryable: true,
+                },
+            };
+            failedRun = nextRun;
+            return nextRun;
+        }
+        return prev;
+    });
+    persistLocalRun(session, failedRun);
 }
 
 /**
@@ -1313,7 +1132,7 @@ function applyRunCitations(
  */
 export function createWSCallbacks(
     set: Setter,
-    connectAttempts: () => number | null = () => null,
+    _connectAttempts: () => number | null = () => null,
     restoreComposer?: () => void,
     session: RunSession = getRunSession(),
 ): WSCallbacks {
@@ -1330,14 +1149,12 @@ export function createWSCallbacks(
         return originalSet(...args);
     }) as Setter;
     /**
-     * Retire the live state of a run whose connection is gone and, when the
-     * server never finished it, show the connection error. `reattach` carries
-     * how a failed reattach ended, for a run that tried one.
+     * Retire the live state of a run whose connection is gone and, when it
+     * never finished, show the connection error.
      */
     const endRunOnLostConnection = (
         transportEvidence: ConnectionFailureEvidence | undefined,
         hadReachedReady: boolean,
-        reattach?: ReattachOutcome,
     ) => {
         set(isWSConnectedAtom, false);
         set(isWSReadyAtom, false);
@@ -1361,15 +1178,18 @@ export function createWSCallbacks(
         // not overwrite and drop it from local history. Idempotent: the normal
         // path nulls activeRunAtom in onDone before close, making this a no-op.
         let finishedParked = false;
+        let finishedRun: AgentRun | null = null;
         set(activeRunAtom, (prev) => {
             const finalRun = lingeringCompletedRun(prev);
             if (finalRun) {
                 finishedParked = !!finalRun.parked;
+                finishedRun = finalRun;
                 set(threadRunsAtom, (runs) => appendRunIfMissing(runs, finalRun));
                 return null;
             }
             return prev;
         });
+        persistLocalRun(session, finishedRun);
         // A post-ready close that carries transport evidence came from the real
         // socket (the client's own close()/cancel() paths notify without
         // evidence). When it lands while the run is still nonterminal the server
@@ -1385,13 +1205,11 @@ export function createWSCallbacks(
                 (activeRun.status === 'in_progress' ||
                     activeRun.status === 'awaiting_deferred')
             ) {
-                surfaceAndDiagnoseConnectionFailure(
+                surfaceConnectionFailure(
                     session,
                     set,
                     activeRun.id,
                     transportEvidence,
-                    connectAttempts() ?? undefined,
-                    reattach,
                 );
             }
         }
@@ -1407,54 +1225,7 @@ export function createWSCallbacks(
         if (session.store.get(parkedAnswerQueueAtom).size > 0 || session.store.get(jobWaitAtom)) scheduleParkedAnswerFlush(session);
     };
 
-    /**
-     * Report how a lost connection's reattach ended. A recovered drop is still
-     * a dropped connection and still counted as one; the outcome says the user
-     * never saw it. A failed reattach of the run this window still shows is
-     * reported by `endRunOnLostConnection` instead, which also refines the
-     * error card.
-     */
-    const reportReattachOutcome = (info: WSReattachedInfo | WSReattachFailedInfo) => {
-        const outcome: ReattachOutcome = 'reason' in info
-            ? reattachFailureOutcome(info)
-            : { outcome: 'reattached', gapMs: info.gapMs, attempts: info.attempts, losses: info.losses };
-        void reportConnectionFailure({
-            evidence: info.evidence,
-            run_id: info.runId,
-            connect_attempts: connectAttempts(),
-            reattach_outcome: outcome.outcome,
-            reattach_gap_ms: outcome.gapMs,
-            reattach_attempts: outcome.attempts,
-            reattach_losses: outcome.losses,
-        });
-    };
-
-    /**
-     * Pick up a run whose socket was lost on a new one. The loop belongs to
-     * the run, not to these callbacks: a run the user stops while it is
-     * reconnecting still has to be reached so the server can stop it.
-     */
-    const startReattach = (runId: string) => {
-        session.connectLoopsInFlight++;
-        void reattachWithRetry({
-            service: session.agentService,
-            runId,
-            isStillWanted: () => generation === getCredentialGeneration(),
-            logLabel: `run ${runId}`,
-        })
-            .then((outcome) => {
-                if (outcome === 'stopped') session.agentService.failReattach(runId, 'gave_up');
-            })
-            .catch((error) => {
-                logger(`WS reattach of run ${runId} failed: ${error}`, 1);
-                session.agentService.failReattach(runId, 'gave_up');
-            })
-            .finally(() => {
-                session.connectLoopsInFlight--;
-            });
-    };
-
-    // Applied in Zotero, but the result never reached the server: record it,
+    // Applied in Zotero, but the result never reached the run: record it,
     // whether or not this window still owns the run.
     const revocationsAtRunStart = getLibraryRevocations();
     const recordUndeliveredActions = (info: WSUndeliveredActionsInfo) => {
@@ -1467,6 +1238,10 @@ export function createWSCallbacks(
             logger('WS onReady:', data, 1);
             set(isWSReadyAtom, true);
             set(wsReadyDataAtom, data);
+            const activeRun = session.store.get(activeRunAtom);
+            if (activeRun?.thread_id) {
+                persistLocalRun(session, activeRun);
+            }
 
             // A successful WS handshake proves the backend is reachable and the session is valid.
             // If the profile sync was stuck in transient/fatal (and its retry backoff or the OS
@@ -1482,9 +1257,6 @@ export function createWSCallbacks(
             // The completion card shows when this run ends.
             if (data.featureCredit) {
                 session.host.recordFeatureCredit(set, { runId: data.runId, ...data.featureCredit });
-                // The granted credits pay for this run's fills: a card shown
-                // during the run needs the balance that includes them.
-                void Zotero.Beaver?.account?.refresh(true).catch(() => {});
             }
         },
 
@@ -1698,6 +1470,7 @@ export function createWSCallbacks(
                 setAdmission(set, newThreadId,
                     admission?.threadId === newThreadId ? admission.tailRunId : null,
                     "idle", run.id);
+                persistLocalRun(session, run);
             }
         },
 
@@ -1719,6 +1492,7 @@ export function createWSCallbacks(
             set(streamingDoneRunIdsAtom, new Set<string>());
 
             // Move active run to completed runs
+            let finalizedRun: AgentRun | null = null;
             set(activeRunAtom, (prev) => {
                 if (prev) {
                     const finalRun: AgentRun = {
@@ -1726,10 +1500,12 @@ export function createWSCallbacks(
                         status: prev.status === 'in_progress' ? 'completed' : prev.status,
                         completed_at: prev.completed_at || new Date().toISOString(),
                     };
+                    finalizedRun = finalRun;
                     set(threadRunsAtom, (runs) => [...runs, finalRun]);
                 }
                 return null;
             });
+            persistLocalRun(session, finalizedRun);
 
             // An answer the run parked before receiving resumes it at once.
             // Settled before closing, which settles them as a lost connection.
@@ -1789,15 +1565,19 @@ export function createWSCallbacks(
             // look like a connection failure, which files a false connection
             // diagnostic.
             set(wsErrorAtom, event);
+            let erroredRun: AgentRun | null = null;
             set(activeRunAtom, (prev) => {
                 if (!prev) return prev;
                 if (errorRunId && prev.id !== errorRunId) return prev;
-                return {
+                const nextRun: AgentRun = {
                     ...prev,
                     status: 'error',
                     error: toRunError(event),
                 };
+                erroredRun = nextRun;
+                return nextRun;
             });
+            persistLocalRun(session, erroredRun);
             set(isWSChatPendingAtom, false);
             // Clear retry state on error
             set(wsRetryAtom, null);
@@ -1974,7 +1754,7 @@ export function createWSCallbacks(
                 event.action_data,
             )) {
                 logger(`Auto-approving ${event.action_type} for the current run`, 1);
-                session.agentService.sendApprovalResponse(event.action_id, true);
+                session.agentService.sendApprovalResponse?.(event.action_id, true);
                 return;
             }
 
@@ -2002,34 +1782,6 @@ export function createWSCallbacks(
             set(markApprovalStaleAtom, event.action_id);
             set(removePendingApprovalAtom, event.action_id);
             set(removeApprovalResponseIntentAtom, event.action_id);
-        },
-
-        onCreditConfirmationRequest: (event: WSCreditConfirmationRequest) => {
-            logger('WS onCreditConfirmationRequest:', {
-                confirmationId: event.confirmation_id,
-                runId: event.run_id,
-                pendingCredits: event.pending_credits,
-                projectedTotalCredits: event.projected_total_credits,
-                threshold: event.threshold,
-            }, 1);
-            // Always surface the card. Whether to ask at all, and above which
-            // projected total, is decided by the backend from the preferences
-            // sent with the run request.
-            set(addPendingCreditConfirmationAtom, event);
-
-            // Surface an OS-native notification if the user can't currently see
-            // the card — the run stays parked until they decide.
-            session.host.notifyCreditConfirmation(event);
-        },
-
-        onCreditConfirmationStale: (event: WSCreditConfirmationStale) => {
-            logger('WS onCreditConfirmationStale:', {
-                confirmationId: event.confirmation_id,
-                reason: event.reason,
-            }, 1);
-            // The run moved on without the answer and there is nothing to apply
-            // locally, so the card is simply retired.
-            set(removePendingCreditConfirmationAtom, event.confirmation_id);
         },
 
         onBatchApprovalRequest: (event: WSBatchApprovalRequest) => {
@@ -2071,7 +1823,7 @@ export function createWSCallbacks(
             // A card this client cannot show is declined, as by a client
             // without a table card handler: the run is not held for its timeout.
             if (!isCreateCard(event) && !isFillCard(event)) {
-                session.agentService.sendTableCardResponse({ type: 'table_card_response', card_id: event.card_id, approved: false });
+                session.agentService.sendTableCardResponse?.({ type: 'table_card_response', card_id: event.card_id, approved: false });
                 return;
             }
             if (takeResumedCard(session, session.store.get, set, event.toolcall_id, session.store.get(pendingTableCardsAtom).has(event.card_id))) return;
@@ -2113,83 +1865,12 @@ export function createWSCallbacks(
             endRunOnLostConnection(transportEvidence, hadReachedReady);
         },
 
-        // The socket was lost but the run goes on on the server. Everything
-        // the run is showing stays — streamed text, approval and question
-        // cards, the pending flag and the writer — while a new socket picks
-        // it up; only the connection state changes.
-        onReattaching: (info: WSReattachingInfo) => {
-            logger(`WS onReattaching: run ${info.runId} lost its connection, reattaching`, 1);
-            set(isWSConnectedAtom, false);
-            set(isWSReadyAtom, false);
-            // The wait is the connection's, not the model's.
-            session.streamActivity.reset();
-            // Attempt 1 renders as a plain "Reconnecting…": the reattach
-            // retries until the grace period ends, with no count to show. It
-            // stays hidden for a blip and escalates from when the loss began.
-            set(wsReconnectingAtom, {
-                attempt: 1,
-                maxAttempts: CONNECT_MAX_ATTEMPTS,
-                since: info.detachedAt,
-                graceMs: info.graceMs,
-            });
-            startReattach(info.runId);
-        },
-
-        onReattached: (info: WSReattachedInfo) => {
-            logger(`WS onReattached: run ${info.runId} after ${info.gapMs}ms (${info.attempts} socket(s), ${info.losses} lost), ${info.replayed} event(s) replayed`, 1);
-            set(wsReconnectingAtom, null);
-            set(isWSConnectedAtom, true);
-            set(isWSReadyAtom, true);
-            reportReattachOutcome(info);
-        },
-
-        // The run could not be picked up again: it ends exactly as the
-        // original loss would have ended it without reattach.
-        // This request replaced a run the user stopped while it was
-        // reconnecting, before the stop got through.
-        onPreviousRunNotStopped: (runId: string) => {
-            logger(`WS onPreviousRunNotStopped: run ${runId}`, 1);
-            session.host.notify(set, {
-                type: 'warning',
-                title: 'Stop not confirmed',
-                text: 'Beaver could not confirm the stop of the previous response before sending this message. It may have finished in its chat and been charged.',
-                expire: false,
-            });
-        },
-
-        onReattachFailed: (info: WSReattachFailedInfo) => {
-            logger(`WS onReattachFailed: run ${info.runId} (${info.reason}) after ${info.gapMs}ms`, 1);
-            set(wsReconnectingAtom, null);
-            endRunOnLostConnection(info.evidence, true, reattachFailureOutcome(info));
-            // The server may still finish the run, or has saved it already.
-            if (navigation === session.host.navigationSeq()) awaitServerSettlement(session, set, 'reattach_failed');
-        },
-
         onUndeliveredActions: (info: WSUndeliveredActionsInfo) => recordUndeliveredActions(info),
     };
     /**
-     * A run the user stopped while it was reconnecting may still have finished
-     * on the server, or still be running there. Once the reattach is over, the
-     * chat still showing it waits for the server and loads what it saved.
-     */
-    const settleLeftRun = (runId: string) => {
-        // A stop made while reconnecting blocked the chat until the server
-        // was idle, so an idle chat has already loaded what the server saved.
-        const settledAfterHeldStop = session.heldStopRunIds.delete(runId)
-            && session.store.get(threadAdmissionAtom)?.activity.state === 'idle';
-        if (
-            navigation !== session.host.navigationSeq() ||
-            currentWriter(session) ||
-            isRunActive(session.store.get(activeRunAtom)) ||
-            !session.store.get(threadRunsAtom).some((run) => run.id === runId) ||
-            settledAfterHeldStop
-        ) return;
-        awaitServerSettlement(session, session.store.set, 'stop_unconfirmed');
-    };
-    /**
-     * Apply citations the backend resolved for a run after the user stopped
-     * it. They belong to the answer the chat still shows, so they are written
-     * while that run is in its history and has none yet.
+     * Apply citations resolved for a run after the user stopped it. They belong
+     * to the answer the chat still shows, so they are written while that run is
+     * in its history and has none yet.
      */
     const applyLeftRunCitations = ({ run_id: runId, citations, site_icons: siteIcons }: {
         run_id: string;
@@ -2202,26 +1883,10 @@ export function createWSCallbacks(
         if (chat.get(citationsAtom).some((citation) => citation.run_id === runId)) return;
         applyRunCitations(session, chat.set, runId, citations, siteIcons);
     };
-    // What still happens for a run this window has left, e.g. one the user
-    // stopped. One stopped while it was reconnecting is still reattached, so
-    // the server hears the cancel, its connection loss is still reported once
-    // the outcome is known, and the chat waits for the server to settle it.
-    // Of a left run's events, only its citations reach this window.
     const forLeftRun: Partial<WSCallbacks> = {
         onRunComplete: applyLeftRunCitations,
         onRunCitations: applyLeftRunCitations,
         onUndeliveredActions: (info) => recordUndeliveredActions(info),
-        onReattaching: (info) => {
-            if (info.cancelRequested) startReattach(info.runId);
-        },
-        onReattached: (info) => {
-            reportReattachOutcome(info);
-            settleLeftRun(info.runId);
-        },
-        onReattachFailed: (info) => {
-            reportReattachOutcome(info);
-            settleLeftRun(info.runId);
-        },
     };
     const guarded: Record<string, unknown> = { ...callbacks };
     for (const [name, callback] of Object.entries(callbacks)) {
@@ -2234,7 +1899,7 @@ export function createWSCallbacks(
                 return;
             }
             const result = (callback as (...callbackArgs: unknown[]) => unknown)(...args);
-            if (name === 'onDone' || name === 'onError' || name === 'onClose' || name === 'onReattachFailed') {
+            if (name === 'onDone' || name === 'onError' || name === 'onClose') {
                 if (result instanceof Promise) return result.finally(() => settleWriter(session, session.store.get, writer));
                 settleWriter(session, session.store.get, writer);
             }
@@ -2250,17 +1915,8 @@ export function clearClientShutDownLatch(): void {
 }
 
 /**
- * Execute a WebSocket request with the given run and request.
- * Handles connection, callbacks, and error handling.
- * Model selection options are included in the request itself.
- *
- * Transient pre-`ready` transport failures (1005/1006, connect timeout) are
- * retried automatically with jittered backoff before anything is surfaced to
- * the user: a cold-starting instance or momentary network block routinely
- * succeeds on the next attempt. The shared loop owns that policy, including
- * which failures never qualify; this function owns only what the user and the
- * store see. One error surface and one diagnostics report (carrying the attempt
- * count) happen only after the final attempt fails.
+ * Execute a local run request against the session's `AgentRunTransport`.
+ * Handles connect callbacks and transport-level errors.
  */
 async function executeWSRequest(
     session: RunSession,
@@ -2272,10 +1928,6 @@ async function executeWSRequest(
 ): Promise<void> {
     assertWriter(session, currentWriter(session));
     const admission = get(threadAdmissionAtom);
-    if (!isLocalMode() && request.thread_id && admission?.threadId !== request.thread_id) {
-        restoreComposer?.();
-        throw new Error("Refresh the chat before sending again.");
-    }
     request.expected_tail_run_id = request.thread_id
         ? (admission?.tailRunId ?? null)
         : null;
@@ -2287,18 +1939,6 @@ async function executeWSRequest(
     }
 
     const requestWriter = currentWriter(session);
-    // How many attempts this run's connection cost, once it has one.
-    let attemptsMade: number | null = null;
-
-    /**
-     * Whether a different run has taken over the state this function writes.
-     *
-     * A connect loop outlives its own run by up to one backoff, and the reconnect
-     * state and the pending flag are both connection-wide rather than per-run. So
-     * a run cancelled mid-backoff, followed straight away by another, leaves an
-     * older loop about to write over the newer run's state — clearing a reconnect
-     * it is in the middle of, or releasing a composer it is still holding.
-     */
     const supersededByLiveRun = (): boolean => {
         const activeRun = session.store.get(activeRunAtom);
         return (
@@ -2308,103 +1948,33 @@ async function executeWSRequest(
         );
     };
 
-    const searchIndexState = isLocalMode() ? undefined : await getSearchIndexState();
-    assertWriter(session, requestWriter);
-    if (session.clientShutDown || supersededByLiveRun()) return;
-    delete request.search_index_state;
-    if (searchIndexState) request.search_index_state = searchIndexState;
-
-    // A run stopped while it was reconnecting holds this one back until the
-    // server has its cancel; say so while the new message waits.
-    // Whether that stop got through is reported by `onPreviousRunNotStopped`
-    // once this request has actually replaced the run.
-    const handoff = isLocalMode() ? null : session.agentService.cancelHandoff();
-    const handoffMark = handoff ? ++session.cancelHandoffSeq : null;
-    const endHandoff = () => {
-        if (handoffMark === session.cancelHandoffSeq) session.store.set(stoppingPreviousRunAtom, false);
-    };
-    if (handoff) {
-        session.store.set(stoppingPreviousRunAtom, true);
-        void handoff.then(endHandoff);
-    }
-
     session.connectLoopsInFlight++;
-    const result = await connectWithRetry({
-        service: session.agentService,
-        request,
-        callbacks: createWSCallbacks(set, () => attemptsMade, restoreComposer, session),
-        logLabel: `run ${run.id}`,
-        // Every attempt starts from a clean ready state.
-        onAttempt: () => set(isWSReadyAtom, false),
-        onRetrying: (progress) => {
-            if (supersededByLiveRun()) return;
-            if (!progress) {
-                set(wsReconnectingAtom, null);
-                return;
-            }
-            // The failed attempt's own close cleared the pending flag on its way
-            // out; restore it so the composer stays blocked while we quietly
-            // retry.
-            set(isWSChatPendingAtom, true);
-            set(wsReconnectingAtom, progress);
-        },
-        // An error already set by the onError callback must not be overwritten
-        // with a generic connection_error.
-        isAlreadyReported: () => {
-            const currentError = get(wsErrorAtom);
-            return !!currentError && currentError.type !== 'connection_error';
-        },
-        // The run may have been cancelled, replaced, or rolled back during the
-        // backoff wait — a retry whose tail was restored drops its shell here.
-        isStillWanted: () => {
-            const activeRun = session.store.get(activeRunAtom);
-            return (
-                ownsWriter(session, requestWriter) && activeRun?.id === run.id &&
-                (activeRun.status === 'in_progress' || activeRun.status === 'awaiting_deferred')
-            );
-        },
-    }).finally(() => {
-        session.connectLoopsInFlight--;
-        // Also when the request was abandoned during the wait.
-        endHandoff();
-    });
-
-    if (!ownsWriter(session, requestWriter)) return;
-    attemptsMade = result.attemptsMade;
-
-    if (result.kind === 'connected') return;
-
-    if (result.kind === 'abandoned') {
-        if (result.reason === 'already_reported') {
+    set(isWSReadyAtom, false);
+    try {
+        await session.agentService.connect(
+            request,
+            createWSCallbacks(set, () => null, restoreComposer, session),
+        );
+    } catch (error) {
+        if (!ownsWriter(session, requestWriter)) return;
+        const currentError = get(wsErrorAtom);
+        if (currentError && currentError.type !== 'connection_error') {
             logger('WS connection error: Error already set by onError callback, not overwriting', 1);
-            // The onError that set this error may have dispatched an auto-retry
-            // whose commit is now in flight and owns the pending flag (see
-            // retryPendingRunIdAtom) — or a newer run may be holding it, which
-            // this loop has no business releasing.
             if (!get(retryPendingRunIdAtom) && !supersededByLiveRun()) {
                 set(isWSChatPendingAtom, false);
             }
             return;
         }
-        logger(`WS connect retry abandoned: run ${run.id} is no longer active`, 1);
-        // Release the flag the quiet retry raised. Nothing downstream clears it
-        // on this path, and a stuck flag leaves the composer blocked with no run
-        // to finish and no error to show. Unless the run that superseded this one
-        // is now holding the flag for itself, in which case releasing it would
-        // open the composer over a run that is still going.
+        const evidence =
+            (error as { evidence?: ConnectionFailureEvidence } | null)?.evidence ??
+            baselineConnectionEvidence('opening', {
+                errorName: error instanceof Error ? error.name : undefined,
+            });
+        surfaceConnectionFailure(session, set, run.id, evidence);
         if (!supersededByLiveRun()) set(isWSChatPendingAtom, false);
-        return;
+    } finally {
+        session.connectLoopsInFlight--;
     }
-
-    surfaceAndDiagnoseConnectionFailure(session,set, run.id, result.evidence, result.attemptsMade);
-    // Guarded like the abandoned paths above, because this one is reachable with
-    // a newer run live too: an attempt can be in flight for twenty seconds, and a
-    // run that starts in that window has already raised the flag for itself
-    // before its own connect begins. Releasing it here would open the composer
-    // over that run and let a second send go out behind it. The error itself
-    // needs no such guard — it is filed against this run, and
-    // `surfaceAndDiagnoseConnectionFailure` drops it if that run is gone.
-    if (!supersededByLiveRun()) set(isWSChatPendingAtom, false);
 }
 
 /** A message the window assembled, ready to run. */
@@ -2594,12 +2164,14 @@ async function startRegenerateRunOwned(
             // A live follow-up belongs to the suffix being replaced too.
             // Keep its stopped response in history until truncation succeeds,
             // including when the request fails or the undo dialog is canceled.
-            threadRuns = appendRunIfMissing(threadRuns, {
+            const canceledActiveRun: AgentRun = {
                 ...activeRun,
                 status: 'canceled',
                 completed_at: new Date().toISOString(),
-            });
+            };
+            threadRuns = appendRunIfMissing(threadRuns, canceledActiveRun);
             set(threadRunsAtom, threadRuns);
+            persistLocalRun(session, canceledActiveRun);
             // Clear the active run before awaiting cancel: session.agentService.cancel()
             // waits for the cancel message to flush, and if the socket closes
             // uncleanly during that window, the onclose handler must not see this
@@ -2624,101 +2196,6 @@ async function startRegenerateRunOwned(
                 return;
             }
             set(isWSChatPendingAtom, false);
-        }
-
-        const localHistory = threadRuns;
-        const observedAdmission = get(threadAdmissionAtom);
-        let persistedRunIds: Set<string> | undefined;
-        const intendedRunIds = new Set(threadRuns.map((run) => run.id));
-        intendedRunIds.add(targetRun.id);
-        const settlementThreadId =
-            get(currentThreadIdAtom) || targetRun.thread_id;
-        if (settlementThreadId && Zotero.Beaver?.presence && !isLocalMode()) {
-            // A retry that stopped the running response says so while the
-            // server ends it; otherwise the retry control shows the wait.
-            const waitReason = activeRun ? 'stopping_previous' : undefined;
-            setAdmission(set, settlementThreadId, get(threadAdmissionAtom)?.tailRunId ?? null, 'unknown',
-                undefined, waitReason);
-            const generation = getCredentialGeneration();
-            const current = () =>
-                navSeqBeforeAwait === session.host.navigationSeq() &&
-                generation === getCredentialGeneration() &&
-                ownsWriter(session, currentWriter(session));
-            const deadline = Date.now() + 130000;
-            let delay = 250;
-            let settledHistory: Awaited<ReturnType<typeof readAdmissionHistory>>;
-            for (;;) {
-                const history = await readAdmissionHistory(settlementThreadId, true);
-                if (!current()) return;
-                setAdmission(set, settlementThreadId, history.tail_run_id, history.activity, undefined, waitReason);
-                if (history.activity.state !== 'active') {
-                    settledHistory = history;
-                    break;
-                }
-                if (Date.now() >= deadline)
-                    throw new Error(
-                        "The response is still settling. Retry once it finishes.",
-                    );
-                await Zotero.Promise.delay(delay);
-                if (!current()) return;
-                delay = Math.min(delay * 2, 3000);
-            }
-            if (!(await reconcileThread(session, get, set, current, settledHistory))) return;
-            threadRuns = get(threadRunsAtom);
-            const persisted = new Set(threadRuns.map(run => run.id));
-            persistedRunIds = persisted;
-            // A request that failed before the backend inserted its run exists
-            // only in this renderer, and a follow-up sent after it is saved
-            // behind it, so such runs are kept wherever they sit. Every other
-            // local run must appear in the authoritative history in the same
-            // order. The observed tail must stand, or advance to this renderer's
-            // claimed run while retaining the previously observed tail.
-            // A failed or stopped run the backend did persist is in both lists
-            // and needs no rescue.
-            const isLocalOnlyFailure = (run: AgentRun) =>
-                !persisted.has(run.id) && (run.status === 'error' || run.status === 'canceled');
-            const localPersisted = localHistory.filter(run => !isLocalOnlyFailure(run));
-            if (observedAdmission?.threadId === settlementThreadId
-                && (observedAdmission.tailRunId === get(threadAdmissionAtom)?.tailRunId ||
-                    (observedAdmission.unconfirmedRunId === get(threadAdmissionAtom)?.tailRunId &&
-                        (!observedAdmission.tailRunId || persisted.has(observedAdmission.tailRunId))))
-                && localPersisted.length === threadRuns.length
-                && localPersisted.every((run, index) => run.id === threadRuns[index].id)) {
-                const authoritative = threadRuns;
-                let next = 0;
-                threadRuns = localHistory.map(run =>
-                    isLocalOnlyFailure(run) ? run : authoritative[next++]);
-                set(threadRunsAtom, threadRuns);
-            }
-            if (threadRuns.some((run) => !intendedRunIds.has(run.id))) {
-                set(threadConflictAtom, "thread_tail_mismatch");
-                return;
-            }
-            runIndex = threadRuns.findIndex((run) => run.id === targetRun!.id);
-            if (runIndex < 0) {
-                set(threadConflictAtom, "thread_tail_mismatch");
-                return;
-            }
-            const localTarget = targetRun;
-            targetRun = threadRuns[runIndex];
-            // The server finished a response this window had shown as failed
-            // or stopped, e.g. after its connection was lost. The saved answer
-            // now shows in its place; retrying would discard what was paid for.
-            if (
-                !editedPrompt &&
-                activeRun?.id !== localTarget.id &&
-                (localTarget.status === 'error' || localTarget.status === 'canceled') &&
-                isRunFinished(targetRun)
-            ) {
-                logger(`${logPrefix}: Run ${targetRun.id} completed on the server; not retrying it`, 1);
-                session.host.notify(set, {
-                    type: 'info',
-                    title: 'Response finished',
-                    text: 'Beaver finished this response after all, so it was not retried.',
-                    expire: true,
-                });
-                return;
-            }
         }
 
         // If the target is a resume run, walk the resume chain back to the
@@ -2800,41 +2277,17 @@ async function startRegenerateRunOwned(
         set(isWSChatPendingAtom, true);
         commit = beginRetryCommit(session, runId);
         if (threadId) {
-            // The run the client expects to survive as the thread's last —
-            // the backend refuses when its survivor differs (rewritten by
-            // another client), instead of misreading a stale retry as an
-            // idempotent replay.
-            const survivingRuns = threadRuns.slice(0, runIndex)
-                .filter(run => !persistedRunIds || persistedRunIds.has(run.id));
+            const survivingRuns = threadRuns.slice(0, runIndex);
             const expectedTailRunId = survivingRuns.at(-1)?.id ?? null;
-            const persistedRemovals = runIdsToRemove.filter(id => !persistedRunIds || persistedRunIds.has(id));
-            const outcome = persistedRemovals.length && !isLocalMode() ? await truncateThreadOnServer(
-                threadId,
-                persistedRemovals,
-                expectedTailRunId,
-                logPrefix,
-            ) : "ok";
+            if (runIdsToRemove.length) {
+                await Zotero.Beaver?.threads?.truncateLocalRuns?.(threadId, runIdsToRemove);
+            }
             if (abandonReplacementIfThreadChanged(session, get, set, {
                 navSeqBeforeAwait,
                 pendingRetryRunId: runId,
                 logPrefix,
                 popupText: USER_RETRY_ABANDONED_TEXT,
             })) {
-                return;
-            }
-            if (outcome === 'failed') {
-                set(retryPendingRunIdAtom, null);
-                set(isWSChatPendingAtom, false);
-                session.host.notify(set, {
-                    type: 'error',
-                    title: 'Retry failed',
-                    text: 'Beaver could not be reached to start the retry. Nothing was changed — please try again.',
-                    expire: true,
-                });
-                return;
-            }
-            if (outcome === 'refused' || outcome === "busy") {
-                reportTruncateConflict(session, set, threadId, expectedTailRunId, outcome, false);
                 return;
             }
             setAdmission(set, threadId, expectedTailRunId, "idle");
@@ -3083,15 +2536,6 @@ export const resumeFromRunAtom = sessionAction('resumeFromRun',
  */
 export const abandonActiveRunLocallyAtom = sessionAction('abandonActiveRunLocally',(get, set) => {
     const session = sessionOf(get);
-    const writer = currentWriter(session);
-    const ownedWriter = !!writer && ownsWriter(session, writer);
-    releaseWriter(session);
-    // The owner already has the canceled response locally. Other viewers must
-    // refresh, but our own release must not make this chat read-only.
-    const threadId = get(currentThreadIdAtom);
-    if (ownedWriter && threadId && Zotero.Beaver?.presence) {
-        set(viewedHistoryRevisionAtom, Zotero.Beaver.presence.getSnapshot().history[threadId] ?? 0);
-    }
     session.writerCallbackEpoch++;
     set(retryPendingRunIdAtom, null);
     set(scheduledAutoResumeRunIdsAtom, new Set());
@@ -3101,9 +2545,12 @@ export const abandonActiveRunLocallyAtom = sessionAction('abandonActiveRunLocall
 
     set(clearApprovalResponseIntentsAtom);
 
-    // Archive live runs (including deferred-approval). Error runs keep their
-    // slot so Retry still works.
+    // Archive live runs (including deferred-approval) BEFORE releasing the
+    // writer / snapshotting viewedHistoryRevisionAtom so saveLocalRun's
+    // presence invalidation is counted in this window's own revision.
+    // Error runs keep their slot so Retry still works.
     const activeRun = get(activeRunAtom);
+    let runToPersist: AgentRun | null = null;
     if (activeRun && isRunActive(activeRun)) {
         const canceledRun: AgentRun = {
             ...activeRun,
@@ -3113,14 +2560,27 @@ export const abandonActiveRunLocallyAtom = sessionAction('abandonActiveRunLocall
         // Move canceled run to completed runs
         set(threadRunsAtom, (runs) => [...runs, canceledRun]);
         set(activeRunAtom, null);
+        runToPersist = canceledRun;
+    } else {
+        // run_complete can precede citation linking. Preserve that completed
+        // response without waiting for the now-revoked onClose callback.
+        const completedRun = lingeringCompletedRun(activeRun);
+        if (completedRun) {
+            set(threadRunsAtom, (runs) => appendRunIfMissing(runs, completedRun));
+            set(activeRunAtom, null);
+            runToPersist = completedRun;
+        }
     }
+    persistLocalRun(session, runToPersist);
 
-    // run_complete can precede citation linking. Preserve that completed
-    // response without waiting for the now-revoked onClose callback.
-    const completedRun = lingeringCompletedRun(get(activeRunAtom));
-    if (completedRun) {
-        set(threadRunsAtom, (runs) => appendRunIfMissing(runs, completedRun));
-        set(activeRunAtom, null);
+    const writer = currentWriter(session);
+    const ownedWriter = !!writer && ownsWriter(session, writer);
+    releaseWriter(session);
+    // The owner already has the canceled response locally. Other viewers must
+    // refresh, but our own release must not make this chat read-only.
+    const threadId = get(currentThreadIdAtom);
+    if (ownedWriter && threadId && Zotero.Beaver?.presence) {
+        set(viewedHistoryRevisionAtom, Zotero.Beaver.presence.getSnapshot().history[threadId] ?? 0);
     }
 
     // Clear streaming-done state (abandoned during post-processing)
@@ -3152,13 +2612,8 @@ export const closeWSConnectionAtom = sessionAction('closeWSConnection',async (ge
         logger(`closeWSConnectionAtom: retry of run ${commit.runId} is committing its removal; holding the Stop`, 1);
         return;
     }
-    // A run stopped while it reconnects is stopped once the server has it
-    // back. Until the server confirms, the chat waits for it.
     const activeRun = get(activeRunAtom);
-    const stopIsHeld = !isLocalMode() && !!activeRun && isRunActive(activeRun) && session.agentService.isReattaching(activeRun.id);
-    // A run stopped before the server named its thread (`onThread`) can still
-    // be saved as the thread's latest run: the next send accepts it as the
-    // tail, as it does once `onThread` has claimed the run.
+    // A run stopped before its thread was assigned can still be recorded as unconfirmed.
     const threadId = get(currentThreadIdAtom);
     const admission = get(threadAdmissionAtom);
     if (activeRun && isRunActive(activeRun) && threadId && admission?.threadId === threadId && !admission.unconfirmedRunId) {
@@ -3168,40 +2623,17 @@ export const closeWSConnectionAtom = sessionAction('closeWSConnection',async (ge
     // the run's own end is not heard once its callbacks are revoked.
     if (activeRun && get(jobWaitAtom)?.runId === activeRun.id) set(jobWaitAtom, null);
     set(abandonActiveRunLocallyAtom);
-    if (stopIsHeld) {
-        session.heldStopRunIds.add(activeRun.id);
-        awaitServerSettlement(session, set, 'stop_unconfirmed');
-    }
-
-    // The backend resolves the stopped answer's citations and sends them
-    // before it ends the run. Until then the run's footer says its sources
-    // are being linked.
-    const linkingRunId = !isLocalMode() && activeRun
-        && get(threadRunsAtom).some((run) => run.id === activeRun.id)
-        && citesSources(activeRun)
-        ? activeRun.id
-        : null;
-    if (linkingRunId) set(streamingDoneRunIdsAtom, (prev) => new Set([...prev, linkingRunId]));
 
     // Send cancel message and close connection once the run has ended
     await session.agentService.cancel(STOP_SETTLE_TIMEOUT_MS, { closeOnEnd: true });
-    if (linkingRunId) retireStreamingDone(set, linkingRunId);
     set(isWSConnectedAtom, false);
     set(isWSReadyAtom, false);
 });
 
 /**
- * Longest a Stop keeps the socket open for the backend to end the run and
- * send the stopped answer's citations.
+ * Longest a Stop keeps the transport open before force-closing.
  */
 const STOP_SETTLE_TIMEOUT_MS = 2_000;
-
-/** Whether a run's answer contains citation tags. */
-function citesSources(run: AgentRun): boolean {
-    return run.model_messages.some((message) =>
-        message.kind === 'response'
-        && message.parts.some((part) => part.part_kind === 'text' && part.content.search(CITATION_TAG_PATTERN) !== -1));
-}
 
 /** End the "linking sources" state of one run. */
 function retireStreamingDone(set: Setter, runId: string): void {
@@ -3238,16 +2670,8 @@ export const closeWSConnectionForShutdownAtom = sessionAction('closeWSConnection
         // a table still on screen, or stops it. On a quit Zotero stops it.
         if (!Zotero.__beaverShuttingDown) session.host.leaveJobWaitOnClose();
         if (!session.agentService.isConnected() && session.connectLoopsInFlight === 0) { releaseWriter(session); return; }
-        // A run waiting only on cards parks rather than ending with the
-        // client, so they can be answered next time. Best effort: the server
-        // also parks such a run when its socket closes.
-        const parked = isLocalMode() ? false : (() => {
-            const parkRunId = parkableRunId(get, session);
-            return !!parkRunId && session.agentService.sendPark(parkRunId);
-        })();
         session.agentService.close(1000, reason);
-        // A parked run was not interrupted: its card is waiting in the chat.
-        if (options?.rememberInterruptedThread && !parked) rememberInterruptedThread(session, get);
+        if (options?.rememberInterruptedThread) rememberInterruptedThread(session, get);
         set(abandonActiveRunLocallyAtom);
     },
 );
@@ -3373,7 +2797,7 @@ export const sendApprovalResponseAtom = sessionAction('sendApprovalResponse',
         if (!ownsWriter(session, currentWriter(session))) return;
         recordIntent();
         logger(`sendApprovalResponseAtom: Sending approval response for ${actionId}: ${approved}${userInstructions ? ' (with instructions)' : ''}`, 1);
-        const delivered = session.agentService.sendApprovalResponse(actionId, approved, userInstructions, actionChanges);
+        const delivered = session.agentService.sendApprovalResponse?.(actionId, approved, userInstructions, actionChanges) ?? false;
         if (!delivered) {
             logger(`sendApprovalResponseAtom: Approval response for ${actionId} was not sent; marking stale`, 1);
             set(markApprovalStaleAtom, actionId);
@@ -3550,39 +2974,10 @@ export const sendAskUserQuestionResponseAtom = sessionAction('sendAskUserQuestio
         }
         if (!ownsWriter(session, currentWriter(session))) return;
         logger(`sendAskUserQuestionResponseAtom: Sending question response for ${questionId}: ${cancelled ? 'cancelled' : `${answers.length} answer(s)`}`, 1);
-        if (session.agentService.sendAskUserQuestionResponse(questionId, answers, cancelled ?? false)) {
+        if (session.agentService.sendAskUserQuestionResponse?.(questionId, answers, cancelled ?? false)) {
             set(addLiveCardAnswerAtom, { toolCallId: toolcallId, answer });
         }
         set(removePendingQuestionAtom, toolcallId);
-    }
-);
-
-/**
- * Send the user's decision for a run-level credit confirmation and retire the
- * pending card.
- *
- * The card is removed even when the send fails: the decision can no longer
- * reach the run, so leaving it up would strand the user on a card that can
- * never be answered.
- */
-export const sendCreditConfirmationResponseAtom = sessionAction('sendCreditConfirmationResponse',
-    (get, set, { confirmationId, approved, userInstructions }: {
-        confirmationId: string;
-        approved: boolean;
-        userInstructions?: string | null;
-    }) => {
-        const session = sessionOf(get);
-        if (!ownsWriter(session, currentWriter(session))) return;
-        logger(`sendCreditConfirmationResponseAtom: Sending credit confirmation response for ${confirmationId}: ${approved}`, 1);
-        const delivered = session.agentService.sendCreditConfirmationResponse(
-            confirmationId,
-            approved,
-            userInstructions,
-        );
-        if (!delivered) {
-            logger(`sendCreditConfirmationResponseAtom: Credit confirmation response for ${confirmationId} was not sent`, 1);
-        }
-        set(removePendingCreditConfirmationAtom, confirmationId);
     }
 );
 
@@ -3609,12 +3004,12 @@ export const sendBatchApprovalResponseAtom = sessionAction('sendBatchApprovalRes
         }
         if (!ownsWriter(session, currentWriter(session))) return;
         logger(`sendBatchApprovalResponseAtom: Sending batch approval response for ${approvalId}: ${approved} (${mode})`, 1);
-        const delivered = session.agentService.sendBatchApprovalResponse(
+        const delivered = session.agentService.sendBatchApprovalResponse?.(
             approvalId,
             approved,
             mode,
             userInstructions,
-        );
+        ) ?? false;
         if (!delivered) {
             logger(`sendBatchApprovalResponseAtom: Batch approval response for ${approvalId} was not sent`, 1);
         } else if (toolcallId) {
@@ -3648,7 +3043,7 @@ export const sendTableCardResponseAtom = sessionAction('sendTableCardResponse',
             return;
         }
         if (!ownsWriter(session, currentWriter(session))) return;
-        const delivered = session.agentService.sendTableCardResponse(response);
+        const delivered = session.agentService.sendTableCardResponse?.(response) ?? false;
         if (!delivered) {
             logger(`sendTableCardResponseAtom: Table card response for ${response.card_id} was not sent`, 1);
             set(removePendingTableCardAtom, response.card_id);
@@ -3715,7 +3110,7 @@ function takeResumedCard(session: RunSession, get: Getter, set: Setter, toolcall
     });
     // Not sent: the card comes back when the run ends, as for any answer
     // that did not reach its run.
-    if (session.agentService.sendCardAnswer(queued.answer)) set(addLiveCardAnswerAtom, { toolCallId: toolcallId, answer: queued.answer });
+    if (session.agentService.sendCardAnswer?.(queued.answer)) set(addLiveCardAnswerAtom, { toolCallId: toolcallId, answer: queued.answer });
     return true;
 }
 
@@ -3935,7 +3330,7 @@ export function parkableRunId(get: Getter, session: RunSession = getRunSession()
     // then the cards on screen are the parked run's, not cards it waits on,
     // and the answers it carries may be applying.
     if (activeRun.user_prompt?.deferred_results && !get(isResumeWaitingAtom)) return null;
-    if (get(isRunReconnectingAtom) || get(pendingCreditConfirmationsAtom).size > 0) return null;
+    if (get(isRunReconnectingAtom)) return null;
     if (get(liveCardAnswersAtom).size > 0) return null;
     const hasCard = get(pendingApprovalsAtom).size > 0
         || get(pendingQuestionsAtom).size > 0
@@ -3944,63 +3339,16 @@ export function parkableRunId(get: Getter, session: RunSession = getRunSession()
     return hasCard ? activeRun.id : null;
 }
 
-/** How long a message waits for the resume it replaces to park. */
-const PARK_FOR_MESSAGE_WAIT_MS = 5000;
-
-
-/**
- * Whether a message sent now must first park the running resume: it carries
- * some of a parked run's answers and waits for the rest of the cards.
- */
 export function messageParksResume(get: Getter): boolean {
     const activeRun = get(activeRunAtom);
     return isRunActive(activeRun) && !!activeRun?.user_prompt?.deferred_results && get(isThreadParkedAtom);
 }
 
 /**
- * Before a message is sent while a resume waits for the cards it shows
- * again, park the resume: the message then closes the cards still open, as
- * any message written past a parked run does. Returns whether the message
- * may be sent.
+ * In local-only mode, parked resumes are handled locally and never need to park on a server.
  */
-export const parkResumeForMessageAtom = sessionAction('parkResumeForMessage',async (get, set): Promise<boolean> => {
-    if (isLocalMode()) return true;
-    const session = sessionOf(get);
-    if (!messageParksResume(get)) return true;
-    if (session.parkingResumeForMessage) return false;
-    const runId = parkableRunId(get, session);
-    if (!runId) {
-        session.host.notify(set, {
-            type: 'info',
-            title: 'Applying your answer',
-            text: 'Send your message again once Beaver has applied it.',
-            expire: true,
-        });
-        return false;
-    }
-    session.parkingResumeForMessage = true;
-    const navigation = session.host.navigationSeq();
-    try {
-        const outcome = await session.agentService.parkRun(runId, PARK_FOR_MESSAGE_WAIT_MS);
-        // The message was written for the chat the user has since left.
-        if (navigation !== session.host.navigationSeq()) return false;
-        if (outcome === 'ended') return true;
-        // The run ended without telling this client how, or was stopped:
-        // show the chat as the server has it.
-        logger(`parkResumeForMessage: Parking run ${runId} ended as "${outcome}"; reloading the chat`, 1);
-        const threadId = get(currentThreadIdAtom);
-        const userId = session.host.getUserId();
-        if (threadId && userId) void Promise.resolve().then(() => session.host.reloadThread(threadId, userId));
-        session.host.notify(set, {
-            type: 'warning',
-            title: 'Message not sent',
-            text: 'Send it again once the chat has reloaded.',
-            expire: true,
-        });
-        return false;
-    } finally {
-        session.parkingResumeForMessage = false;
-    }
+export const parkResumeForMessageAtom = sessionAction('parkResumeForMessage', async (_get, _set): Promise<boolean> => {
+    return true;
 });
 
 async function startContinuationRun(session: RunSession, get: Getter, set: Setter, failedRunId: string, options: StartContinuationRunOptions): Promise<void> {
@@ -4070,45 +3418,7 @@ export async function withThreadWriter<T>(
     const guardedSessionSet = guard(session.store.set);
     try {
         if (writer?.admission) {
-            // A second submission while the first is still reading admission
-            // (a repeated click or Enter) must not fall back to the cached
-            // tail: after a stopped or failed run that tail is stale.
             if (!(await writer.admission.catch(() => false))) return;
-        } else if (
-            presence &&
-            !isLocalMode() &&
-            id &&
-            writer?.preparing === 1 &&
-            (!get(activeRunAtom) || (!isRunActive(get(activeRunAtom)) &&
-                !!get(threadAdmissionAtom)?.unconfirmedRunId)) &&
-            !get(retryPendingRunIdAtom)
-        ) {
-            const admission = (async () => {
-                const generation = getCredentialGeneration();
-                const snapshot = await readAdmission(id);
-                assertCredentialGeneration(generation);
-                assertWriter(session, writer);
-                if (nav !== session.host.navigationSeq()) return false;
-                const previous = get(threadAdmissionAtom);
-                guardedSessionSet(threadAdmissionAtom, snapshot);
-                if (
-                    snapshot.activity.state === "active" ||
-                    (previous?.threadId === id &&
-                        previous.tailRunId !== snapshot.tailRunId &&
-                        previous.unconfirmedRunId !== snapshot.tailRunId)
-                ) {
-                    if (snapshot.activity.state !== "active")
-                        guardedSessionSet(threadConflictAtom, "thread_tail_mismatch");
-                    return false;
-                }
-                return true;
-            })();
-            writer.admission = admission;
-            try {
-                if (!(await admission)) return;
-            } finally {
-                if (writer.admission === admission) writer.admission = undefined;
-            }
         }
         return await operation(guardedSet, guardedSessionSet);
     } catch (error) {

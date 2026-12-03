@@ -16,7 +16,7 @@ import {
     buildSentenceOverlayFromDebugPage,
     buildSentenceOverlayFromPage,
     OVERLAY_COLORS,
-} from '../../../src/beaver-extract/debug/overlayBuilders';
+} from '../../../react/utils/extractionOverlay';
 import { bboxFromXYWH } from '@beaver/agent-core/extract/types';
 import type { InternalProcessedPage } from '@beaver/agent-core/extract/types';
 import type { PageDebugData } from '../../../src/beaver-extract/schema';

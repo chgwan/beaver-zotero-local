@@ -8,8 +8,6 @@ import { currentThreadIdAtom, runsCountAtom } from '@beaver/agent-core/run-state
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import IconButton from '@beaver/agent-ui/primitives/IconButton';
 import Tooltip from '@beaver/agent-ui/primitives/Tooltip';
-import { isAuthenticatedAtom } from '../atoms/auth';
-import { localModeEnabledAtom } from '../atoms/localMode';
 import { isThreadListViewAtom } from '../atoms/ui';
 import ThreadMenuButton from './ui/buttons/ThreadMenuButton';
 import HeaderTrailingActions, { useShowHeaderStatus } from './HeaderTrailingActions';
@@ -27,10 +25,6 @@ const Header: React.FC<HeaderProps> = ({ onClose, isWindow = false }) => {
     const surfaceWindow = useSurfaceWindow();
     const runsCount = useAtomValue(runsCountAtom);
     const newThread = useSetAtom(newThreadAtom);
-    const isAuthenticated = useAtomValue(isAuthenticatedAtom);
-    const localMode = useAtomValue(localModeEnabledAtom);
-    // Local mode chats without an account.
-    const hasChatAccess = isAuthenticated || localMode;
     const showStatus = useShowHeaderStatus();
     const threadId = useAtomValue(currentThreadIdAtom);
     const [isThreadListView, setIsThreadListView] = useAtom(isThreadListViewAtom);
@@ -83,7 +77,7 @@ const Header: React.FC<HeaderProps> = ({ onClose, isWindow = false }) => {
                 )}
 
                 {/* Chat history and new chat */}
-                {hasChatAccess && showStatus && (
+                {showStatus && (
                     <>
                     <Tooltip content="Chat history" showArrow singleLine>
                         <IconButton
@@ -107,29 +101,27 @@ const Header: React.FC<HeaderProps> = ({ onClose, isWindow = false }) => {
             </div>
 
             {/* Right side: Current Context & Global Actions */}
-            {hasChatAccess && (
-                <div className="display-flex gap-4 items-center">
-                    <HeaderTrailingActions>
-                        {threadId && !isFirstRunVisible && (
-                            <ThreadMenuButton
+            <div className="display-flex gap-4 items-center">
+                <HeaderTrailingActions>
+                    {threadId && !isFirstRunVisible && (
+                        <ThreadMenuButton
+                            className="scale-14"
+                            ariaLabel="Chat actions"
+                        />
+                    )}
+                    {/* Open in separate window */}
+                    {!isWindow && showStatus && (
+                        <Tooltip content="Open in separate window" secondaryContent={openWindowShortcut} showArrow singleLine>
+                            <IconButton
+                                icon={PictureInPictureIcon}
+                                onClick={() => openBeaverWindow()}
                                 className="scale-14"
-                                ariaLabel="Chat actions"
+                                ariaLabel="Open in separate window"
                             />
-                        )}
-                        {/* Open in separate window */}
-                        {!isWindow && showStatus && (
-                            <Tooltip content="Open in separate window" secondaryContent={openWindowShortcut} showArrow singleLine>
-                                <IconButton
-                                    icon={PictureInPictureIcon}
-                                    onClick={() => openBeaverWindow()}
-                                    className="scale-14"
-                                    ariaLabel="Open in separate window"
-                                />
-                            </Tooltip>
-                        )}
-                    </HeaderTrailingActions>
-                </div>
-            )}
+                        </Tooltip>
+                    )}
+                </HeaderTrailingActions>
+            </div>
         </div>
     );
 };

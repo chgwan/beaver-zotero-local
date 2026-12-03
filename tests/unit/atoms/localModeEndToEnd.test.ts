@@ -40,8 +40,7 @@ vi.mock('../../../react/utils/annotationUtils', () => ({
     BeaverTemporaryAnnotations: { cleanupAll: vi.fn().mockResolvedValue(undefined) },
 }));
 
-import { setBackendAccessPolicy } from '@beaver/agent-core/transport/backendAccessPolicy';
-import { getCredentialGeneration } from '@beaver/agent-core/transport/credentials';
+import { getCredentialGeneration } from '../../../react/utils/credentialGeneration';
 import { activeRunAtom, currentThreadIdAtom, threadRunsAtom } from '@beaver/agent-core/run-state/atoms';
 import { ZOTERO_SEARCH_TOOL } from '@beaver/agent-local/tools/toolSchemas';
 import { store } from '../../../react/store';
@@ -63,7 +62,6 @@ import { ThreadPresence } from '../../../src/services/threads/threadPresence';
 import { chatStore } from '../../helpers/runSession';
 
 initializeWindowRuntime({ id: 'a', status: 'ready', hostWindow: {} } as any);
-setBackendAccessPolicy(() => false);
 
 const sse = (frames: unknown[]) => {
     const encoder = new TextEncoder();

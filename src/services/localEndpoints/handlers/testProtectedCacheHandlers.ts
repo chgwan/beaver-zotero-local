@@ -32,7 +32,6 @@ export async function handleTestProtectedCacheHttpRequest(request: { library_id:
         if (!initial) throw new Error('OCR payload was not stored');
         await cache.clearAll();
         const nativeCleared = !(await db.getDocumentCacheMetadataByKey(1, 'TESTNAT1'));
-        await db.resetLocalProcessingState();
         await db.initDatabase('0.99.0');
         const reopened = new DocumentCache(db, PathUtils.join(dir, 'payloads'));
         const readable = !!(await reopened.getResult({ libraryId: 1, zoteroKey: 'TESTOCR1' }, 'structured', path));

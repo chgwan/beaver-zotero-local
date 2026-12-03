@@ -8,14 +8,12 @@
 
 import { threadRunsAtom } from '@beaver/agent-core/run-state/atoms';
 import { resolveDefaultAgentDataProvider } from '@beaver/agent-core/transport/agentDataDispatch';
-import { agentService } from '@beaver/agent-core/transport/agentService';
 import {
     LocalAgentService as BaseLocalAgentService,
     type LocalAgentServiceDeps,
     type LocalSearchConfig,
 } from '../../src/services/agentRuns/localAgentService';
 import { localAgentConfigInputAtom, localSearchConfigAtom } from '../atoms/localAgentConfig';
-import { isLocalMode } from '../atoms/localMode';
 import { store } from '../store';
 
 export type { LocalSearchConfig };
@@ -35,14 +33,12 @@ export class LocalAgentService extends BaseLocalAgentService {
 
 export const localAgentService = new LocalAgentService();
 
-/** The run-connection surface shared by the cloud and local services. */
+/** The run-connection surface shared by local sessions. */
 export type ActiveAgentService = Pick<LocalAgentService, 'connect' | 'cancel' | 'close' | 'isConnected'>;
 
 /**
- * The service runs go through: the local one in local mode, the cloud socket
- * otherwise. Local mode is fixed for the plugin's lifetime, so every call site
- * resolves to the same service for the whole session.
+ * The service runs go through: always the local service.
  */
-export function activeAgentService(): ActiveAgentService {
-    return isLocalMode() ? localAgentService : agentService;
+export function activeAgentService(): LocalAgentService {
+    return localAgentService;
 }

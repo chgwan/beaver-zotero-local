@@ -18,7 +18,11 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('jotai', () => ({
     useAtom: () => [false, vi.fn()],
-    useAtomValue: () => false,
+    useAtomValue: (atom: unknown) => {
+        if (atom === 'localStatus') return { ok: false, message: 'No model configured' };
+        if (atom === 'webSearchStatus') return { kind: null, hostUnconfirmed: false };
+        return false;
+    },
     useSetAtom: () => vi.fn(),
 }));
 vi.mock('@beaver/agent-ui/primitives/Button', () => ({
@@ -28,7 +32,8 @@ vi.mock('@beaver/agent-ui/icons/PlusSignIcon', () => ({ default: () => null }));
 vi.mock('@beaver/agent-local/config/localAgentConfig', () => ({ DEFAULT_MAX_ROUNDS: 10 }));
 vi.mock('../../../react/components/preferences/components/SettingsElements', () => ({
     SettingsGroup: ({ children }: any) => React.createElement('div', null, children),
-    SettingsRow: ({ control, description }: any) => React.createElement('div', null, description, control),
+    SettingsRow: ({ title, control, description }: any) =>
+        React.createElement('div', { className: 'mock-settings-row', 'data-title': title }, title, description, control),
     SectionLabel: ({ children }: any) => React.createElement('div', null, children),
     DocLink: ({ children }: any) => React.createElement('span', null, children),
     ExternalLink: ({ children }: any) => React.createElement('span', null, children),
@@ -46,23 +51,19 @@ vi.mock('../../../src/utils/prefs', () => ({
     setPref: vi.fn(),
 }));
 vi.mock('../../../react/components/preferences/utils', () => ({ handlePrefSave: vi.fn() }));
-vi.mock('../../../react/atoms/ui', () => ({ activePreferencePageTabAtom: {}, requestPlusToolsAtom: {} }));
-vi.mock('../../../react/atoms/profile', () => ({ remainingBeaverCreditsAtom: {} }));
+vi.mock('../../../react/atoms/ui', () => ({ activePreferencePageTabAtom: {} }));
 vi.mock('../../../react/atoms/models', () => ({ refreshCustomModelsAtom: {} }));
-vi.mock('../../../react/atoms/localMode', () => ({ localModeEnabledAtom: {}, localModeForcedAtom: {} }));
-vi.mock('../../../react/atoms/localAgentConfig', () => ({ localModeStatusAtom: {}, localWebSearchStatusAtom: {} }));
-vi.mock('../../../react/hooks/usePreference', () => ({
-    usePreference: (read: () => any) => [read(), vi.fn()],
-}));
+vi.mock('../../../react/atoms/localAgentConfig', () => ({ localModeStatusAtom: 'localStatus', localWebSearchStatusAtom: 'webSearchStatus' }));
 vi.mock('../../../react/components/preferences/localModeSettings', () => ({
-    localModeToggleState: () => ({ checked: false, disabled: false, restartNeeded: false, description: '' }),
-    showLocalRoundCap: () => false,
     LOCAL_ROUND_CAP_DESCRIPTION: '',
     parseLocalMaxRoundsInput: () => null,
     DEFAULT_LOCAL_WEB_SEARCH_MAX_USES: 3,
     LOCAL_WEB_SEARCH_MAX_USES_DESCRIPTION: '',
     localWebSearchDescription: () => '',
     parseLocalWebSearchMaxUsesInput: () => null,
+}));
+vi.mock('../../../react/hooks/usePreference', () => ({
+    usePreference: (read: () => any) => [read(), vi.fn()],
 }));
 vi.mock('../../../react/types/settings', () => ({
     getCustomChatModelsForEditing: () => mocks.initialModels,
@@ -149,5 +150,17 @@ describe('ApiKeysSection provider ids without crypto.randomUUID', () => {
         expect(afterDuplicate[0].dataset.expanded).toBe('false');
         expect(afterDuplicate[1].dataset.name).toBe('My Provider (copy)');
         expect(afterDuplicate[1].dataset.expanded).toBe('true');
+    });
+
+    it('renders always-local controls without local-mode toggle or built-in provider inputs', () => {
+        render();
+        const rowTitles = Array.from(container.querySelectorAll<HTMLElement>('.mock-settings-row'))
+            .map((el) => el.dataset.title ?? '');
+        expect(rowTitles).not.toContain('Run entirely on this device');
+        expect(rowTitles).not.toContain('Google');
+        expect(rowTitles).not.toContain('OpenAI');
+        expect(rowTitles).not.toContain('Anthropic');
+        expect(rowTitles).toContain('Round cap');
+        expect(container.textContent).toContain('Search');
     });
 });

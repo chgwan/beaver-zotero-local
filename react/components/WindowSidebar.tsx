@@ -10,10 +10,8 @@ import { windowNavCollapsedAtom } from '../atoms/windowLayout';
 import { chatAccessGateAtom } from '../atoms/chatAccess';
 import { isFirstRunVisibleAtom } from '../atoms/firstRun';
 import { whereToStartVisibleAtom } from '../atoms/whereToStart';
-import { useReportBeaverUIVisibility } from '../hooks/useProfileSync';
 import { NoteExportTipTrigger } from '../hooks/useNoteExportTip';
 import { deriveEffectiveWindowNavCollapsed } from '../utils/windowNavCollapse';
-import { useFeatureCreditCompletions } from '../hooks/useFeatureCreditCompletions';
 
 /**
  * WindowSidebar is rendered in the separate Beaver window.
@@ -27,11 +25,6 @@ const WindowSidebar = () => {
     // Marks Beaver as visible (so shared reader/library context tracking runs)
     // and stages the current Zotero selection on open.
     useBeaverWindowContext();
-    // The standalone has no GlobalContextInitializer; report its visibility so the
-    // account keeps the in-use profile refresh cadence while it is open.
-    useReportBeaverUIVisibility();
-    // Its chats are its own, so it shows their feature-credit cards itself.
-    useFeatureCreditCompletions();
 
     const collapsed = useAtomValue(windowNavCollapsedAtom);
     const chatAccessGate = useAtomValue(chatAccessGateAtom);

@@ -22,8 +22,8 @@ import {
     searchableLibraryIdsAtom,
 } from '../../../react/atoms/profile';
 import { chatAccessGateAtom } from '../../../react/atoms/chatAccess';
-import { authLoadingAtom, runUserIdAtom, sessionAtom } from '../../../react/atoms/auth';
-import { localModeEnabledAtom } from '../../../react/atoms/localMode';
+import { runUserIdAtom, sessionAtom } from '../../../react/atoms/auth';
+import { localModeEnabledAtom, localModeForcedAtom } from '../../../react/atoms/localMode';
 
 const zotero = (globalThis as any).Zotero;
 const library = (id: number, group: number | null = null): ZoteroLibrary =>
@@ -92,22 +92,17 @@ describe('local mode', () => {
     });
 });
 
-describe('cloud mode', () => {
-    it('keeps the account gates and the account user id', () => {
+describe('always-on local mode', () => {
+    it('stays in local mode even if legacy plugin flags are unset or false', () => {
         zotero.Beaver = { localMode: false, libraryScopeInitialized: true, searchableLibraryIds: [1] };
         const store = createStore();
         store.set(localZoteroLibrariesAtom, [library(1)]);
 
-        expect(store.get(localModeEnabledAtom)).toBe(false);
-        expect(store.get(chatAccessGateAtom)).toBe('restoring');
-        store.set(authLoadingAtom, false);
-        expect(store.get(chatAccessGateAtom)).toBe('signed-out');
-        expect(store.get(runUserIdAtom)).toBeNull();
-        // The profile, not the plugin-realm mirror, drives the cloud scope.
-        expect(store.get(searchableLibraryIdsAtom)).toEqual([]);
-        expect(store.get(isLibraryAccessReadyAtom)).toBe(false);
-
-        store.set(sessionAtom, { access_token: 't', user: { id: 'user-1' } } as any);
-        expect(store.get(runUserIdAtom)).toBe('user-1');
+        expect(store.get(localModeEnabledAtom)).toBe(true);
+        expect(store.get(localModeForcedAtom)).toBe(true);
+        expect(store.get(chatAccessGateAtom)).toBeNull();
+        expect(store.get(runUserIdAtom)).toBe('local');
+        expect(store.get(searchableLibraryIdsAtom)).toEqual([1]);
+        expect(store.get(isLibraryAccessReadyAtom)).toBe(true);
     });
 });

@@ -7,7 +7,7 @@
  * engine wrote where it wrote it.
  */
 import type { createStore } from 'jotai';
-import { agentService } from '@beaver/agent-core/transport/agentService';
+import { localAgentService } from '../../react/runtime/localAgentService';
 import { currentThreadIdAtom } from '@beaver/agent-core/run-state/atoms';
 import { RunSession, installRunSession } from '../../src/services/agentRuns/runSession';
 import '../../src/services/agentRuns/sessionPort';
@@ -17,7 +17,7 @@ import { tryGetWindowRuntime } from '../../react/runtime/windowRuntime';
 
 export function installWindowStoreRunSession(store: ReturnType<typeof createStore>): RunSession {
     const viewer = createWindowRunViewer(store);
-    const session = new RunSession(store, agentService, createViewerRunHost(() => tryGetWindowRuntime()?.id, () => viewer, {
+    const session = new RunSession(store, localAgentService, createViewerRunHost(() => tryGetWindowRuntime()?.id, () => viewer, {
         owner: () => tryGetWindowRuntime()?.id,
         threadId: () => store.get(currentThreadIdAtom),
     }));

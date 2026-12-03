@@ -4,8 +4,6 @@
  * cannot be sent (offline, signed out) is dropped and never affects the export.
  */
 
-import { ApiService } from '@beaver/agent-core/transport/apiService';
-import { logger } from '@beaver/agent-core/platform/logger';
 import type { ExportSourceKind, ExportWarning } from '@beaver/agent-export/types';
 import { parseCreatedFooter, parseEditFooter } from '../../utils/noteEditFooter';
 
@@ -36,18 +34,8 @@ export interface ExportReport {
     duration_ms?: number;
 }
 
-const EXPORT_ENDPOINT = '/api/v1/diagnostics/export';
-const REPORT_TIMEOUT_MS = 8_000;
 /** The backend accepts lowercase identifiers only. */
 const LABEL = /^[a-z][a-z0-9_]{0,31}$/;
-
-class ExportTelemetryClient extends ApiService {
-    send(report: ExportReport): Promise<unknown> {
-        return this.post(EXPORT_ENDPOINT, report, { timeoutMs: REPORT_TIMEOUT_MS });
-    }
-}
-
-let client: ExportTelemetryClient | null = null;
 
 /** Who wrote a note, read from Beaver's provenance lines in its HTML. */
 export function noteOriginFromHtml(html: string): NoteOrigin {
@@ -67,14 +55,5 @@ export function exportErrorCode(error: unknown): string | undefined {
     return typeof code === 'string' && LABEL.test(code) ? code : undefined;
 }
 
-/** Send an export report in the background. */
-export function reportExport(report: ExportReport): void {
-    try {
-        client ??= new ExportTelemetryClient();
-        client.send(report).catch((error: unknown) => {
-            logger(`ExportTelemetry: report not sent: ${error}`, 4);
-        });
-    } catch (error) {
-        logger(`ExportTelemetry: report not sent: ${error}`, 4);
-    }
-}
+/** Local-only no-op: export telemetry is never sent off-device. */
+export function reportExport(_report: ExportReport): void {}

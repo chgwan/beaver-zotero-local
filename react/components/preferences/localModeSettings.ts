@@ -7,63 +7,6 @@
 import { DEFAULT_MAX_ROUNDS } from '@beaver/agent-local/config/localAgentConfig';
 import type { HostedWebSearchKind } from '@beaver/agent-local/llm/webSearchCapability';
 
-/**
- * Local mode is fixed at plugin startup (`Zotero.Beaver.localMode`, read once
- * in `onStartup`), but the preferences pane lets the user flip the `localMode`
- * pref immediately. This detects that the live pref has drifted from the
- * value the running process started with, so the UI can prompt for a
- * restart rather than imply the change already took effect.
- */
-export function needsLocalModeRestart(prefValue: boolean, activeValue: boolean): boolean {
-    return prefValue !== activeValue;
-}
-
-/** How the local-mode toggle should render. */
-export interface LocalModeToggleState {
-    checked: boolean;
-    disabled: boolean;
-    restartNeeded: boolean;
-    description: string;
-}
-
-const LOCAL_MODE_DESCRIPTION = 'Connect a custom provider directly, without a Beaver account.';
-
-/**
- * The local-mode toggle's state. A build without Beaver server settings is
- * always local: the toggle shows on and cannot be switched off.
- */
-export function localModeToggleState(
-    prefValue: boolean,
-    activeValue: boolean,
-    forced: boolean,
-): LocalModeToggleState {
-    if (forced) {
-        return {
-            checked: true,
-            disabled: true,
-            restartNeeded: false,
-            description: `${LOCAL_MODE_DESCRIPTION} This build has no Beaver server settings, so local mode is always on.`,
-        };
-    }
-    const restartNeeded = needsLocalModeRestart(prefValue, activeValue);
-    return {
-        checked: prefValue,
-        disabled: false,
-        restartNeeded,
-        description: restartNeeded
-            ? `${LOCAL_MODE_DESCRIPTION} Restart Zotero to apply this change.`
-            : LOCAL_MODE_DESCRIPTION,
-    };
-}
-
-/**
- * Whether to show the round-cap field: only when local mode is on, or has
- * been switched on and is waiting for a restart. Cloud mode has no use for it.
- */
-export function showLocalRoundCap(prefValue: boolean, activeValue: boolean): boolean {
-    return prefValue || activeValue;
-}
-
 /** Description for the round-cap field, naming the default a blank field uses. */
 export const LOCAL_ROUND_CAP_DESCRIPTION =
     `Limit how many tool-calling rounds a single run can take before it stops. Leave blank for the default (${DEFAULT_MAX_ROUNDS}).`;

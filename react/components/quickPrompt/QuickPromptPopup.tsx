@@ -103,42 +103,16 @@ const BusyNotice: React.FC<{ onClose: () => void }> = ({ onClose }) => {
 };
 
 /**
- * What each account state says. Beaver itself shows the screen that resolves
- * the state, so every notice points there; the loading ones need no action
- * and the popup moves on to the composer by itself once Beaver is ready.
+ * Notice shown while a chat cannot start yet.
  */
 const BLOCKED_COPY: Record<ChatAccessGate, { title: string; detail: string }> = {
     loading: {
         title: 'Beaver is still loading',
         detail: 'The chat opens here on its own as soon as Beaver is ready.',
     },
-    restoring: {
-        title: 'Beaver is still connecting',
-        detail: 'The chat opens here on its own as soon as Beaver has restored your sign-in.',
-    },
-    connecting: {
-        title: 'Beaver is still loading',
-        detail: 'The chat opens here on its own as soon as Beaver is ready.',
-    },
-    'signed-out': {
-        title: 'Sign in to use Beaver',
-        detail: 'Open Beaver to sign in, then press the shortcut again.',
-    },
-    'update-required': {
-        title: 'Update Beaver to continue',
-        detail: 'This version of Beaver is no longer supported. Open Beaver to see how to update.',
-    },
-    'downgrade-ack': {
-        title: 'Your plan has changed',
-        detail: 'Open Beaver to review what changed before starting a chat.',
-    },
-    onboarding: {
-        title: 'Finish setting up Beaver',
-        detail: 'Open Beaver to complete setup before starting a chat.',
-    },
 };
 
-const LOADING_GATES: ReadonlySet<ChatAccessGate> = new Set(['loading', 'restoring', 'connecting']);
+const LOADING_GATES: ReadonlySet<ChatAccessGate> = new Set(['loading']);
 
 /** Shown instead of the composer while the account cannot start a chat. */
 const BlockedNotice: React.FC<{ reason: ChatAccessGate; onClose: () => void }> = ({ reason, onClose }) => {

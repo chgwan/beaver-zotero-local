@@ -8,7 +8,7 @@ import { isThreadListViewAtom, threadListFilterAtom, showAllThreadInstancesAtom 
 import { ThreadData } from '../atoms/threads';
 import { threadViewsAtom, threadViewKey } from '../atoms/threadList';
 import { userAtom } from '../atoms/auth';
-import { localModeEnabledAtom } from '../atoms/localMode';
+import { LOCAL_USER_ID, localModeEnabledAtom } from '../atoms/localMode';
 import { searchableLibraryIdsAtom } from '../atoms/profile';
 import { formatTimeAgo } from '../utils/formatTimeAgo';
 import { buildThreadItemFilter } from '../utils/threadItemFilter';
@@ -43,15 +43,13 @@ const FOREIGN_THREAD_TITLE = 'Created in a different Zotero account or profile';
 export function threadListEmptyMessage({
     activeQuery,
     filterLabel,
-    localMode,
 }: {
     activeQuery: string;
     filterLabel: string | null;
-    localMode: boolean;
+    localMode?: boolean;
 }): string {
     if (activeQuery) return 'No matching chats';
     if (filterLabel) return `No chats about ${filterLabel}`;
-    if (localMode) return "Chats aren't saved in local mode.";
     return 'No chats yet';
 }
 
@@ -208,8 +206,8 @@ const ThreadListView: React.FC<ThreadListViewProps> = ({ isWindow: _isWindow }) 
     // page carries one, so a search view never has its own — fall back to the
     // plain view's, which is what the escape hatch below is about anyway.
     const baseViewKey = useMemo(
-        () => (user ? threadViewKey({ userId: user.id, showAll: showAllInstances, scope: instanceRef }) : ''),
-        [user, showAllInstances, instanceRef]
+        () => threadViewKey({ userId: user?.id ?? LOCAL_USER_ID, showAll: showAllInstances, scope: instanceRef }),
+        [user?.id, showAllInstances, instanceRef]
     );
     const reportedOtherCount = view.otherInstanceCount ?? views.get(baseViewKey)?.otherInstanceCount ?? 0;
     const hiddenInstanceCount = filter ? filteredMismatchCount : reportedOtherCount;

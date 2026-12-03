@@ -28,11 +28,6 @@ import {
 import { citationsAtom } from '@beaver/agent-core/citations/atoms';
 import { clearAllPendingQuestionsAtom, pendingQuestionsAtom } from '@beaver/agent-core/run-state/pendingQuestions';
 import { clearAllPendingBatchApprovalsAtom, pendingBatchApprovalsAtom } from '@beaver/agent-core/run-state/pendingBatchApprovals';
-import {
-    clearAllPendingCreditConfirmationsAtom,
-    pendingCreditConfirmationsAtom,
-    removePendingCreditConfirmationAtom,
-} from '@beaver/agent-core/run-state/pendingCreditConfirmations';
 import { clearAllPendingTableCardsAtom, pendingTableCardsAtom, tableCardDraftsAtom } from '@beaver/agent-core/run-state/pendingTableCards';
 import { reattachResolutionAtom, runReplacementNotesAtom } from '@beaver/agent-core/run-state/runResolution';
 import { streamQuietAtom } from '@beaver/agent-core/run-state/streamActivity';
@@ -88,7 +83,6 @@ export function sessionStateAtoms(): ReadonlyArray<readonly [string, SessionStat
         pendingApprovals: pendingApprovalsAtom,
         pendingQuestions: pendingQuestionsAtom,
         pendingBatchApprovals: pendingBatchApprovalsAtom,
-        pendingCreditConfirmations: pendingCreditConfirmationsAtom,
         pendingTableCards: pendingTableCardsAtom,
         tableCardDrafts: tableCardDraftsAtom,
         approvalResponseIntents: approvalResponseIntentsAtom,
@@ -141,8 +135,6 @@ function sessionWriteAtoms(): ReadonlyArray<readonly [string, SessionWriteAtom]>
         removePendingApproval: removePendingApprovalAtom,
         clearAllPendingQuestions: clearAllPendingQuestionsAtom,
         clearAllPendingBatchApprovals: clearAllPendingBatchApprovalsAtom,
-        clearAllPendingCreditConfirmations: clearAllPendingCreditConfirmationsAtom,
-        removePendingCreditConfirmation: removePendingCreditConfirmationAtom,
         clearAllPendingTableCards: clearAllPendingTableCardsAtom,
         clearParkedAnswers: clearParkedAnswersAtom,
         syncParkedCards: syncParkedCardsAtom,

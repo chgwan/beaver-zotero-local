@@ -31,7 +31,6 @@ vi.mock('../../../src/services/deferredToolPolicy', async (importOriginal) => ({
 }));
 vi.mock('../../../src/services/systemNotifications', () => notify);
 
-import { AgentService } from '@beaver/agent-core/transport/agentService';
 import type { AgentRun } from '@beaver/agent-core/agents/types';
 import { LocalAgentService } from '../../../src/services/agentRuns/localAgentService';
 import { InstanceAgentRuns } from '../../../src/services/agentRuns/registry';
@@ -145,8 +144,8 @@ describe('the instance\'s run sessions', () => {
         expect(runs.list()).toHaveLength(1);
     });
 
-    it('stops every session\'s run when a library leaves the scope or the account changes', () => {
-        const close = vi.spyOn(AgentService.prototype, 'close').mockImplementation(() => {});
+    it('stops every session\'s run when a library leaves the scope', () => {
+        const close = vi.spyOn(LocalAgentService.prototype, 'close').mockImplementation(() => {});
         const { account, publish } = fakeAccount();
         runs.start(account);
         const port = runs.attachWindow('window-1', viewer());
@@ -158,17 +157,12 @@ describe('the instance\'s run sessions', () => {
         beaver().libraryRevocations = 1;
         publish(1);
         expect(close).toHaveBeenCalledWith(1000, 'Library access changed');
-
-        close.mockClear();
-        publish(2);
-        expect(close).toHaveBeenCalledWith(1000, 'Account changed');
         // Sessions stay for their windows; only their runs ended.
         expect(runs.list()).toHaveLength(1);
     });
 
     it('stops a local-mode session run when a library leaves the scope', () => {
         const localClose = vi.spyOn(LocalAgentService.prototype, 'close').mockImplementation(() => {});
-        const cloudClose = vi.spyOn(AgentService.prototype, 'close').mockImplementation(() => {});
         beaver().localMode = true;
         const { account, publish } = fakeAccount();
         runs.start(account);
@@ -181,11 +175,10 @@ describe('the instance\'s run sessions', () => {
         beaver().libraryRevocations = 1;
         publish(1);
         expect(localClose).toHaveBeenCalledWith(1000, 'Library access changed');
-        expect(cloudClose).not.toHaveBeenCalled();
     });
 
     it('leaves each session to its window\'s unload once shutdown has begun', () => {
-        const close = vi.spyOn(AgentService.prototype, 'close').mockImplementation(() => {});
+        const close = vi.spyOn(LocalAgentService.prototype, 'close').mockImplementation(() => {});
         const { account, publish } = fakeAccount();
         runs.start(account);
         runs.attachWindow('window-1', viewer());

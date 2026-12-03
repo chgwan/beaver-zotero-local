@@ -1,4 +1,4 @@
-import { ITEM_KIND_STYLE, OVERLAY_COLORS } from "../../../src/beaver-extract/debug/overlayBuilders";
+import { ITEM_KIND_STYLE, OVERLAY_COLORS } from "../extractionOverlay";
 import type { EpubDocument } from "../../../src/services/documentExtraction/epub";
 import type {
     DomItem,

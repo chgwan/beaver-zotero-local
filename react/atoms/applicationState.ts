@@ -2,7 +2,7 @@
  * Application-state builder.
  *
  * Assembles the `application_state` sent with each agent run (current view,
- * reader/note state, library/collection context, embedding-index status). This
+ * reader/note state, library/collection context). This
  * is the Zotero implementation; it is exposed through an injectable provider so
  * a different host can supply its own document state via
  * `setApplicationStateProvider` without changing the run-start path.
@@ -19,7 +19,6 @@ import {
     CurrentLibrary,
     CurrentSavedSearch,
     CurrentSpecialCollection,
-    IndexingStatus,
     SpecialCollectionType,
 } from '@beaver/agent-core/protocol/agentProtocol';
 import { currentReaderAttachmentAtom, readerTextSelectionAtom, stagedReaderActionContextAtom } from './messageComposition';
@@ -41,14 +40,9 @@ import {
     getSubcollectionCounts,
 } from '../../src/services/agentDataProvider/collectionCounts';
 import { getSpecialCollectionItemCounts } from '../../src/services/agentDataProvider/specialCollectionCounts';
-import { excludedLibraryIdsAtom, searchableLibraryIdsAtom, processingModeAtom } from './profile';
-import { ProcessingMode } from '@beaver/agent-core/types/profile';
+import { excludedLibraryIdsAtom, searchableLibraryIdsAtom } from './profile';
 import { isLibraryTabAtom } from './ui';
-import { embeddingIndexStateAtom } from './embeddingIndex';
-import { BeaverDB } from '../../src/services/database';
-import { EmbeddingIndexer } from '../../src/services/embeddingIndexer';
 import { getLibrarySummaries } from '../../src/services/agentDataProvider/libraryCounts';
-import { logger } from '@beaver/agent-core/platform/logger';
 
 /**
  * Maximum number of selected library items included in `library_selection`.
@@ -143,7 +137,7 @@ export function getNoteState(get: Getter, searchableLibraryIds: Set<number>): No
 /**
  * Assemble the full `application_state` for an agent run from the current
  * Zotero UI context (reader/note/library views, current library/collection,
- * embedding-index status, and per-library summaries).
+ * and per-library summaries).
  */
 export async function buildZoteroApplicationState(get: Getter): Promise<ApplicationStateInput> {
     // Nothing identifying an excluded library (name, id, contents) may appear
@@ -389,58 +383,6 @@ export async function buildZoteroApplicationState(get: Getter): Promise<Applicat
         }
     }
 
-    // Frontend embedding index status
-    const processingMode = get(processingModeAtom);
-    const localIndexingActive = processingMode !== ProcessingMode.BACKEND;
-    let indexingStatus: IndexingStatus | undefined;
-    if (localIndexingActive && searchableLibraryIds.length > 0) {
-        const indexState = get(embeddingIndexStateAtom);
-
-        let isComplete: boolean;
-        if (indexState.phase === 'incremental') {
-            isComplete = true;
-        } else {
-            try {
-                const db = Zotero.Beaver?.db as BeaverDB | undefined;
-                if (db) {
-                    const indexer = new EmbeddingIndexer(db);
-                    let allUpToDate = true;
-                    for (const libId of searchableLibraryIds) {
-                        const diffCheck = await indexer.shouldRunFullDiff(libId);
-                        if (diffCheck.needsDiff) {
-                            logger(`indexing_status: library ${libId} not complete: ${diffCheck.reason}`, 4);
-                            allUpToDate = false;
-                            break;
-                        }
-                    }
-                    isComplete = allUpToDate;
-                } else {
-                    isComplete = false;
-                }
-            } catch (err) {
-                logger(`indexing_status: state probe failed: ${err}`, 2);
-                isComplete = false;
-            }
-        }
-
-        let percentComplete: number | undefined;
-        let totalItems: number | undefined;
-        let itemsPending: number | undefined;
-        if (!isComplete && indexState.totalItems > 0) {
-            percentComplete = Math.min(100, Math.max(0, Math.round((indexState.indexedItems / indexState.totalItems) * 100)));
-            totalItems = indexState.totalItems;
-            itemsPending = Math.max(0, indexState.totalItems - indexState.indexedItems);
-        }
-
-        indexingStatus = {
-            is_complete: isComplete,
-            ...(!isComplete && percentComplete !== undefined ? { percent_complete: percentComplete } : {}),
-            ...(!isComplete && totalItems !== undefined ? { total_items: totalItems } : {}),
-            ...(!isComplete && itemsPending !== undefined && itemsPending > 0 ? { items_pending: itemsPending } : {}),
-            ...(indexState.failedItems > 0 ? { items_failed: indexState.failedItems } : {}),
-        };
-    }
-
     const libraries = searchableLibraryIds.length > 0
         ? await getLibrarySummaries(searchableLibraryIds)
         : undefined;
@@ -474,7 +416,6 @@ export async function buildZoteroApplicationState(get: Getter): Promise<Applicat
                 library_selection_total_count: librarySelectionTotalCount,
             }
             : {}),
-        ...(indexingStatus ? { indexing_status: indexingStatus } : {}),
         ...(libraries ? { libraries } : {}),
         ...(interfaceLanguage ? { interface_language: interfaceLanguage } : {}),
         ...(timeZone ? { time_zone: timeZone } : {}),

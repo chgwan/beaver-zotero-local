@@ -2,18 +2,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
 
-const endpoint = vi.hoisted(() => ({
-    calls: [] as unknown[][],
-    answer: (): Promise<unknown> => Promise.resolve({}),
-}));
-vi.mock('@beaver/agent-core/transport/apiService', () => ({
-    ApiService: class {
-        get(...args: unknown[]) {
-            endpoint.calls.push(args);
-            return endpoint.answer();
-        }
-    },
-}));
 const mutation = vi.hoisted(() => ({
     coordinateLibraryMutation: vi.fn(async (work: () => Promise<unknown>) => work()),
 }));
@@ -32,27 +20,11 @@ const rendered = {
 
 beforeEach(() => {
     vi.clearAllMocks();
-    endpoint.calls = [];
 });
 
-describe('fetchRecordSnapshot', () => {
-    it('asks the record endpoint for the id, with a generous timeout', async () => {
-        endpoint.answer = () => Promise.resolve(rendered);
-        await expect(fetchRecordSnapshot('NCT04292899')).resolves.toEqual(rendered);
-        expect(endpoint.calls).toEqual([[
-            '/api/v1/external-references/NCT04292899/record',
-            { timeoutMs: 45_000 },
-        ]]);
-    });
-
-    it('fails when the backend fails', async () => {
-        endpoint.answer = () => Promise.reject(Object.assign(new Error('Not found'), { status: 404 }));
-        await expect(fetchRecordSnapshot('NCT00000000')).rejects.toThrow('Not found');
-    });
-
-    it('fails on an answer without HTML', async () => {
-        endpoint.answer = () => Promise.resolve({ ...rendered, html: '  ' });
-        await expect(fetchRecordSnapshot('NCT04292899')).rejects.toThrow(/empty/);
+describe('fetchRecordSnapshot (local-only stub)', () => {
+    it('rejects as unavailable in local-only mode', async () => {
+        await expect(fetchRecordSnapshot('NCT04292899')).rejects.toThrow(/unavailable in local-only mode/);
     });
 });
 

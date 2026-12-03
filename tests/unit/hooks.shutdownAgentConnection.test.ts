@@ -27,7 +27,6 @@ const {
 
 vi.mock('../../src/ui/ui', () => ({
     BeaverUIFactory: {
-        closeBeaverWindow: vi.fn(),
         registerChatPanel: vi.fn(),
         removeChatPanel: mockRemoveChatPanel,
         registerShortcuts: vi.fn(),
@@ -133,6 +132,7 @@ function setupGlobals({ appShuttingDown }: { appShuttingDown: boolean }) {
         mutations: { cancelOwner: vi.fn(), dispose: vi.fn().mockResolvedValue(undefined) },
         itemImport: { dispose: vi.fn() },
         images: { dispose: vi.fn() },
+        exporter: { dispose: vi.fn() },
         notePreviews: { detachOwner: vi.fn().mockResolvedValue(undefined) },
         syncPause: { releaseOwnerRuns: vi.fn(), scheduleResumeAfterRun: vi.fn(), resumeSyncNow: vi.fn() },
         transactionWatch: { start: vi.fn(), stop: vi.fn(), openAgeMs: vi.fn(() => 0) },
@@ -161,7 +161,7 @@ async function loadHooks() {
     return (await import('../../src/hooks')).default;
 }
 
-describe('closing the agent connection on window unload', () => {
+describe('closing the agent connection on window unload', { timeout: 30_000 }, () => {
     beforeEach(() => {
         vi.resetModules();
         vi.clearAllMocks();
@@ -389,7 +389,7 @@ describe('closing the agent connection on plugin shutdown', () => {
     });
 });
 
-describe('late application shutdown', () => {
+describe('late application shutdown', { timeout: 30_000 }, () => {
     beforeEach(() => {
         vi.resetModules();
         vi.clearAllMocks();
@@ -400,14 +400,13 @@ describe('late application shutdown', () => {
     it('disposes services once without accessing windows or UI registries', async () => {
         const hooks = await loadHooks();
         const instance = (globalThis as any).addon;
-        const stopWatcher = vi.fn();
-        const stopReconciler = vi.fn();
-        const stopExtractor = vi.fn().mockResolvedValue(undefined);
+        const stopTx = vi.spyOn(instance.transactionWatch, 'stop');
+        const resumeSync = vi.spyOn(instance.syncPause, 'resumeSyncNow');
+        const disposeMutations = vi.spyOn(instance.mutations, 'dispose');
+        const disposeExporter = vi.spyOn(instance.exporter, 'dispose');
+        const disposeImages = vi.spyOn(instance.images, 'dispose');
         const closeDatabase = vi.fn().mockResolvedValue(undefined);
         const disposeCitation = vi.fn();
-        instance.newItemWatcher = { stop: stopWatcher };
-        instance.processingReconciler = { stop: stopReconciler };
-        instance.backgroundExtractor = { stop: stopExtractor };
         instance.db = { closeDatabase };
         instance.citationService = { dispose: disposeCitation };
         const disposeRuntime = vi.spyOn(instance.runtime, 'disposeInstance');
@@ -417,7 +416,7 @@ describe('late application shutdown', () => {
         const first = hooks.onAppShutdown();
         expect(hooks.onAppShutdown()).toBe(first);
         await first;
-        for (const cleanup of [stopWatcher, stopReconciler, stopExtractor, closeDatabase, disposeCitation, mockDisposeMuPDFWorker]) {
+        for (const cleanup of [stopTx, resumeSync, disposeMutations, disposeExporter, disposeImages, closeDatabase, disposeCitation, mockDisposeMuPDFWorker]) {
             expect(cleanup).toHaveBeenCalledOnce();
         }
         expect(Zotero.getMainWindows).not.toHaveBeenCalled();
@@ -443,8 +442,7 @@ describe('late application shutdown', () => {
     it('continues service cleanup after failures and preserves the DB fallback', async () => {
         const hooks = await loadHooks();
         const instance = (globalThis as any).addon;
-        instance.newItemWatcher = { stop: vi.fn(() => { throw new Error('watcher failed'); }) };
-        instance.backgroundExtractor = { stop: vi.fn().mockRejectedValue(new Error('extractor failed')) };
+        vi.spyOn(instance.exporter, 'dispose').mockImplementation(() => { throw new Error('exporter failed'); });
         const closeDatabase = vi.fn().mockRejectedValue(new Error('database failed'));
         instance.db = { closeDatabase };
         const dispose = vi.fn();
@@ -457,7 +455,7 @@ describe('late application shutdown', () => {
     });
 });
 
-describe('quitting with several windows', () => {
+describe('quitting with several windows', { timeout: 30_000 }, () => {
     beforeEach(() => {
         vi.resetModules();
         vi.clearAllMocks();

@@ -44,15 +44,6 @@ export type RunStatusPopupPreview =
         stackDepth?: number;
     }
     | {
-        kind: 'credit';
-        threadName?: string;
-        title?: string;
-        message?: string;
-        approveLabel?: string;
-        declineLabel?: string;
-        stackDepth?: number;
-    }
-    | {
         kind: 'batch';
         threadName?: string;
         /** The backend-composed copy the shared approval card renders verbatim. */

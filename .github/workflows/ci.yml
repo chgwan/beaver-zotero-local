@@ -21,7 +21,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
 
       - name: Install dependencies
@@ -30,8 +30,8 @@ jobs:
       - name: Typecheck
         run: npx tsc --noEmit
 
-      - name: Typecheck CLI
-        run: npm run typecheck:cli
+      - name: Typecheck agent-local
+        run: npm run typecheck:local
 
       # Both packages have landed, so neither is `--if-present` any more: that
       # flag turns a renamed or deleted script into a green no-op, which is the
@@ -48,6 +48,10 @@ jobs:
       # only in-repo dependency, closure verified like the other two.
       - name: Typecheck agent-export
         run: npm run typecheck:export
+
+      # Two-bundle boundary between the plugin realm (esbuild) and renderers (webpack).
+      - name: Check bundle boundaries
+        run: npm run check:bundle
 
       # eslint directly rather than lint:check — the prettier half of that
       # script is a separate, repo-wide formatting decision.
@@ -72,7 +76,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
 
       - name: Install dependencies

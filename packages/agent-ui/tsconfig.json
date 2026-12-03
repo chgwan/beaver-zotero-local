@@ -207,11 +207,6 @@
     "./src/primitives/HoverLayer.tsx",
     "./src/primitives/ime.ts",
     "./src/primitives/ErrorBoundary.tsx",
-    // The shared sign-in screen: the code entry and its input behavior. The
-    // form around it stays per-client (see src/auth/index.ts).
-    "./src/auth/index.ts",
-    "./src/auth/OTPVerification.tsx",
-    "./src/auth/otp-ui.ts",
 
     "./src/chat/index.ts",
     "./src/chat/Citation.tsx",
@@ -226,7 +221,6 @@
     "./src/chat/BatchOutcomeBlocks.tsx",
     "./src/chat/BatchItemRows.tsx",
     "./src/chat/BatchProgressBar.tsx",
-    "./src/chat/CreditConfirmationCard.tsx",
     "./src/chat/composerTakeover.ts",
     "./src/chat/findContext.tsx",
     "./src/chat/highlightText.tsx",
@@ -264,7 +258,6 @@
     "./src/utils/pageRanges.ts",
     "./src/utils/useIsomorphicLayoutEffect.ts",
     "./src/utils/useOverflowCollapse.ts",
-    "./src/utils/creditThreshold.ts",
 
     // The client-host registry: the seam a shared component reaches client
     // behavior through. Its slice interfaces are the whole of `types.ts`, which

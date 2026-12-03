@@ -14,33 +14,18 @@ const parkableRunIdMock = vi.hoisted(() => vi.fn((): string | null => null));
 const parkRunMock = vi.hoisted(() => vi.fn(async () => 'ended'));
 const getThreadRunsMock = vi.hoisted(() => vi.fn());
 const getThreadMock = vi.hoisted(() => vi.fn());
-vi.mock('@beaver/agent-core/transport/agentService', () => ({
-    agentRunService: {
-        getThreadRuns: (...args: unknown[]) => getThreadRunsMock(...args),
-        // Reads the tail and activity through the history mock, as the real
-        // service does on a server without the activity endpoint.
-        getThreadActivity: async (threadId: string) => {
-            const history = await getThreadRunsMock(threadId, false);
-            return { tail_run_id: history.tail_run_id, activity: history.activity };
-        },
-    },
-    agentService: {
-        cancel: (...args: unknown[]) => cancelMock(...args),
-        cancelHandoff: () => null,
-        canLeaveRun: () => false,
-        leaveRun: (...args: unknown[]) => leaveRunMock(...(args as [])),
-        isReattaching: () => false,
-        parkRun: (...args: unknown[]) => parkRunMock(...(args as [])),
-    },
-}));
-// Stops the run through the cloud service, as outside local mode; the real
-// module pulls in the whole agent data provider.
-vi.mock('../../../react/runtime/localAgentService', () => ({
-    activeAgentService: () => ({ cancel: (...args: unknown[]) => cancelMock(...args) }),
-}));
+const mockAgentService = {
+    cancel: (...args: unknown[]) => cancelMock(...args),
+    cancelHandoff: () => null,
+    canLeaveRun: () => false,
+    leaveRun: (...args: unknown[]) => leaveRunMock(...(args as [])),
+    isReattaching: () => false,
+    parkRun: (...args: unknown[]) => parkRunMock(...(args as [])),
+} as any;
 
-vi.mock('@beaver/agent-core/transport/threadService', () => ({
-    threadService: { getThread: (...args: unknown[]) => getThreadMock(...args) },
+// Stops the run through the mocked service; the real module pulls in the whole agent data provider.
+vi.mock('../../../react/runtime/localAgentService', () => ({
+    activeAgentService: () => mockAgentService,
 }));
 
 vi.mock('../../../src/utils/zoteroUtils', () => ({
@@ -213,7 +198,6 @@ import { jobWaitAtom } from '../../../src/services/agentRuns/jobWait';
 import { chatFillsAtom, recordChatFill } from '@beaver/agent-core/run-state/tableChatFills';
 import type { TableFillJobSnapshot } from '@beaver/agent-core/protocol/tableFillProtocol';
 import { installStoreRunSession } from '../../helpers/runSession';
-import { agentService } from '@beaver/agent-core/transport/agentService';
 import { getSessionPort } from '../../../src/services/agentRuns/runSession';
 
 const run = (status: string) => ({ id: 'run-1', status });
@@ -235,7 +219,10 @@ describe('interrupt-active-run confirm', () => {
     beforeEach(() => {
         vi.clearAllMocks();
         store = createStore();
-        installStoreRunSession(store, { agentService });
+        installStoreRunSession(store, { agentService: mockAgentService });
+        (Zotero as any).Beaver.threads.getThread = (...args: unknown[]) => getThreadMock(...args);
+        (Zotero as any).Beaver.threads.getLocalThreadRuns = (...args: unknown[]) => getThreadRunsMock(...args);
+        (Zotero as any).Beaver.threads.markThreadDeleted = vi.fn();
         const port = getSessionPort();
         vi.spyOn(port, 'canLeaveReconnectingRun').mockImplementation(() => canLeaveReconnectingRunMock());
         vi.spyOn(port, 'parkableRunId').mockImplementation(() => parkableRunIdMock());

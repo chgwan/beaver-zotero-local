@@ -8,7 +8,7 @@
  */
 import { vi } from 'vitest';
 import { createStore } from 'jotai';
-import type { AgentService } from '@beaver/agent-core/transport/agentService';
+import type { AgentRunTransport } from '@beaver/agent-core/types/threads';
 import { RunSession, getRunSession, installRunSession } from '../../src/services/agentRuns/runSession';
 import { createSessionPort } from '../../src/services/agentRuns/sessionPort';
 import type { RunHost } from '../../src/services/agentRuns/runHost';
@@ -41,7 +41,7 @@ export function chatStore(): Store {
     try {
         return getRunSession().store;
     } catch {
-        const session = new RunSession(createStore(), { close: vi.fn() } as unknown as AgentService, fakeRunHost());
+        const session = new RunSession(createStore(), { close: vi.fn() } as unknown as AgentRunTransport, fakeRunHost());
         installRunSession(session);
         attachRunProjection(createSessionPort(session), windowStore, sessionStateAtoms(), () => null);
         return getRunSession().store;
@@ -54,11 +54,11 @@ export function chatStore(): Store {
  */
 export function installStoreRunSession(
     store: Store,
-    options: { host?: Partial<RunHost>; agentService?: AgentService } = {},
+    options: { host?: Partial<RunHost>; agentService?: AgentRunTransport } = {},
 ): RunSession {
     const session = new RunSession(
         store,
-        options.agentService ?? ({ close: vi.fn() } as unknown as AgentService),
+        options.agentService ?? ({ close: vi.fn() } as unknown as AgentRunTransport),
         fakeRunHost(options.host),
     );
     installRunSession(session);

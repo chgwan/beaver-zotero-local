@@ -1,8 +1,8 @@
 import { currentThreadIdAtom } from '@beaver/agent-core/run-state/atoms';
-import { getCredentialGeneration } from '@beaver/agent-core/transport/credentials';
 import { store } from '../store';
 import { newThreadAtom } from '../atoms/threads';
 import { getWindowRuntime } from '../runtime/windowRuntime';
+import { getCredentialGeneration } from './credentialGeneration';
 
 /**
  * Asks the user to confirm, then deletes the chat. If it was the open chat,

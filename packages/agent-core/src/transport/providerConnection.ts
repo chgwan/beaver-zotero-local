@@ -18,7 +18,6 @@
  */
 
 import { getApiBaseUrl } from './config';
-import { assertBackendAccessAllowed } from './backendAccessPolicy';
 import { logger } from '../platform/logger';
 import { resolveClientIdentity } from './clientIdentity';
 import {
@@ -33,7 +32,6 @@ import {
     type AgentDataRequestContext,
     type RequestKeepalive,
 } from './agentDataDispatch';
-import { getWSAuthToken } from './agentService';
 import { WSAuthMessage, WSRequestKeepalive, WSRequestReceivedAck } from '../protocol/agentProtocol';
 import { resolveBusyContext } from './busyContextProvider';
 import {
@@ -50,6 +48,8 @@ export interface ProviderConnectOptions {
     wakeId?: string;
     /** Originating backend instance_id from the wake broadcast (echoed). */
     wakeInstanceId?: string;
+    /** Optional auth token when a caller supplies one explicitly. */
+    token?: string;
 }
 
 /** Status snapshot for diagnostics / dev test endpoints. */
@@ -158,9 +158,9 @@ export class ProviderConnection {
      * No-op if already connected or a connect is in progress.
      */
     async connect(options: ProviderConnectOptions = {}): Promise<void> {
-        // Refuse before any connection state changes, so a blocked attempt
-        // leaves nothing half-started for close() or a reconnect to find.
-        assertBackendAccessAllowed('ws.provider');
+        if (!options.token) {
+            throw new Error('Provider relay connection is unavailable in local-only mode');
+        }
         if (this.isConnected()) {
             logger('ProviderConnection: Already connected, ignoring connect()', 1);
             return;
@@ -176,7 +176,7 @@ export class ProviderConnection {
         const connectStartedAtMs = Date.now();
 
         try {
-            const token = await getWSAuthToken();
+            const token = options.token;
 
             // close() may have been called while the token fetch was in
             // flight; don't open a socket the caller already tore down.

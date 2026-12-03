@@ -34,7 +34,12 @@ import type { ModelConfig } from '@beaver/agent-core/types/models';
 import { threadRunsAtom } from '@beaver/agent-core/run-state/atoms';
 import type { ConnectRecoveryAuthFields } from '@beaver/agent-core/transport/connectionFailure';
 import { resolveDefaultAgentDataProvider, type AgentDataProviderMap } from '@beaver/agent-core/transport/agentDataDispatch';
-import type { LiveJobWait, ParkOutcome, RunTransportEvent } from '@beaver/agent-core/transport/agentService';
+import type {
+    AgentRunTransport,
+    LiveJobWait,
+    ParkOutcome,
+    RunTransportEvent,
+} from '@beaver/agent-core/types/threads';
 import { logger } from '@beaver/agent-core/platform/logger';
 import { resolveLocalAgentConfig, type LocalAgentConfigInput } from '@beaver/agent-local/config/localAgentConfig';
 import { clientForRun } from '@beaver/agent-local/llm/clientForFormat';
@@ -48,6 +53,7 @@ import { createScholarlySearchTool } from '@beaver/agent-local/search/scholarlyS
 import { createSemanticScholarSource } from '@beaver/agent-local/search/semanticScholar';
 import { buildToolCatalog, type NativeTool } from '@beaver/agent-local/tools/toolCatalog';
 import { getSearchableLibraryIds } from '../agentDataProvider/utils';
+import { resolveLibraryName, resolveLibraryRef } from '../../utils/libraryIdentity';
 import { readAttachmentEntry } from '../agentDataProvider/handleReadAttachmentRequest';
 import { getPref } from '../../utils/prefs';
 import { randomUuid } from '../../utils/uuid';
@@ -132,7 +138,7 @@ function webSearchFor(
     return { enabled: true, maxUses: search.webSearchMaxUses };
 }
 
-export class LocalAgentService {
+export class LocalAgentService implements AgentRunTransport {
     private active: ActiveLocalRun | null = null;
 
     constructor(private readonly deps: LocalAgentServiceDeps) {}
@@ -194,6 +200,8 @@ export class LocalAgentService {
             history = buildRunHistory(this.deps.getThreadRuns(), request.thread_id ?? null, {
                 contextWindow: config.model.context_window,
                 isLibrarySearchable,
+                resolveLibraryId: resolveLibraryRef,
+                resolveLibraryName,
             });
         } catch (error) {
             callbacks.onError(localError(request.run_id, 'local_agent_error', describeError(error)));

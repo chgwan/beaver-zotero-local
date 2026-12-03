@@ -93,14 +93,9 @@ import {
     sendApprovalResponseAtom,
     sendAskUserQuestionResponseAtom,
     sendBatchApprovalResponseAtom,
-    sendCreditConfirmationResponseAtom,
     sendTableCardResponseAtom,
     stoppingPreviousRunAtom,
 } from '../../atoms/agentRunAtoms';
-import {
-    pendingCreditConfirmationsAtom,
-    type PendingCreditConfirmation,
-} from '@beaver/agent-core/run-state/pendingCreditConfirmations';
 import {
     pendingApprovalsAtom,
     removePendingApprovalAtom,
@@ -186,8 +181,6 @@ function currentIds() {
     const runs = store.get(threadRunsAtom);
     const approvals: Map<string, PendingApproval> = store.get(pendingApprovalsAtom);
     const questions: Map<string, unknown> = store.get(pendingQuestionsAtom);
-    const creditConfirmations: Map<string, PendingCreditConfirmation> =
-        store.get(pendingCreditConfirmationsAtom);
     return {
         threadId: store.get(currentThreadIdAtom),
         threadName: store.get(currentThreadNameAtom),
@@ -239,7 +232,7 @@ function currentIds() {
         stoppingPreviousRun: store.get(stoppingPreviousRunAtom),
         transport: {
             connected: transport().isConnected(),
-            run: transport().runLinkState(),
+            run: transport().runLinkState?.() ?? null,
         },
         runCount: runs.length,
         lastRunId: runs.length ? runs[runs.length - 1].id : null,
@@ -266,18 +259,10 @@ function currentIds() {
             } : null;
         })(),
         pendingParkedAnswers: [...store.get(pendingParkedAnswerIdsAtom)],
-        pendingCreditConfirmations: Array.from(creditConfirmations.values()).map((c) => ({
-            confirmationId: c.confirmationId,
-            title: c.title,
-            message: c.message,
-            footer: c.footer,
-            pendingCredits: c.pendingCredits,
-            projectedTotalCredits: c.projectedTotalCredits,
-        })),
     };
 }
 
-type SettleReason = 'done' | 'parked' | 'resume-waiting' | 'approval' | 'question' | 'credit-confirmation' | 'table-card' | 'batch-approval' | 'timeout';
+type SettleReason = 'done' | 'parked' | 'resume-waiting' | 'approval' | 'question' | 'table-card' | 'batch-approval' | 'timeout';
 
 /**
  * Poll until the run settles: it finished streaming (`done`), ended waiting
@@ -300,7 +285,6 @@ async function waitForRunSettle(timeoutMs: number, pollMs = 300): Promise<Settle
         if (store.get(isThreadParkedAtom) && !store.get(isWSChatPendingAtom)) return 'parked';
         if (store.get(pendingApprovalsAtom).size > 0) return 'approval';
         if (store.get(pendingQuestionsAtom).size > 0) return 'question';
-        if (store.get(pendingCreditConfirmationsAtom).size > 0) return 'credit-confirmation';
         if (store.get(pendingTableCardsAtom).size > 0) return 'table-card';
         if (store.get(pendingBatchApprovalsAtom).size > 0) return 'batch-approval';
         if (!store.get(isWSChatPendingAtom)) return 'done';
@@ -609,44 +593,6 @@ export async function handleTestApproveActionHttpRequest(request: any) {
     }
 
     return { ok: true, approved, actedOn: targetIds, settle, ...currentIds() };
-}
-
-/**
- * Answer the run-level credit confirmation so a headless run can continue.
- *
- * Body: { confirmationId?, approved (default true), waitForDone?, timeoutMs? }
- * The run pauses on this the same way it pauses on an approval, so a driver
- * that does not answer it waits out the backend's confirmation timeout and
- * then gets a run that wrapped up without its priced steps.
- */
-export async function handleTestConfirmCreditsHttpRequest(request: any) {
-    if (store.get(localModeEnabledAtom)) return localModeUnavailable('Credit confirmation');
-    const approved = request?.approved !== false; // default true
-    const pending: Map<string, PendingCreditConfirmation> = store.get(
-        pendingCreditConfirmationsAtom,
-    );
-
-    if (pending.size === 0) {
-        return { ok: false, error: 'No pending credit confirmation', ...currentIds() };
-    }
-
-    const confirmationId: string = request?.confirmationId ?? Array.from(pending.keys())[0];
-    if (!pending.has(confirmationId)) {
-        return { ok: false, error: `Unknown confirmationId: ${confirmationId}`, ...currentIds() };
-    }
-
-    store.set(sendCreditConfirmationResponseAtom, { confirmationId, approved });
-
-    let settle: SettleReason | null = null;
-    if (request?.waitForDone === true) {
-        // Give the WS a moment to resume before polling settle state.
-        await sleep(400);
-        settle = await waitForRunSettle(
-            typeof request?.timeoutMs === 'number' ? request.timeoutMs : 180000,
-        );
-    }
-
-    return { ok: true, approved, actedOn: [confirmationId], settle, ...currentIds() };
 }
 
 /** The part of a fill a test reply approves: `trial`, or `limit` rows. */
@@ -1037,7 +983,7 @@ function armDrop(request: any): void {
  *   disarm    cancel an armed drop.
  */
 export async function handleTestChatDropConnectionHttpRequest(request: any) {
-    const before = transport().runLinkState();
+    const before = transport().runLinkState?.() ?? null;
     if (request?.disarm) {
         const wasArmed = armedDrop !== null;
         disarmDrop();
@@ -1107,7 +1053,7 @@ export async function handleTestRunSnapshotHttpRequest(request: any) {
         ok: true,
         threadId: store.get(currentThreadIdAtom),
         runs: runs.map(summarizeRun),
-        runEvents: transport().recentRunEvents(),
+        runEvents: transport().recentRunEvents?.() ?? [],
         armedDrop: armedDrop?.when ?? null,
         collectionCount,
         noteCount,

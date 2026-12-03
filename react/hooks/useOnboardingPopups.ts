@@ -40,7 +40,7 @@ export function useOnboardingPopups() {
         // Don't show if Beaver is already open
         if (isBeaverUIVisible) return;
 
-        if (!Zotero.Beaver.background?.claimNotification(WELCOME_POPUP_ID)) return;
+        if (!Zotero.Beaver.runtime?.claimNotification(WELCOME_POPUP_ID)) return;
         setPref('onboardingWelcomeShown', true);
         setPref('onboardingWelcomeShownAt', new Date().toISOString());
         logger('useOnboardingPopups: Showing welcome onboarding popup');
@@ -110,7 +110,7 @@ export function useOnboardingPopups() {
 
         // Only mark the tip as shown once it is actually displayed
         const timerId = setTimeout(() => {
-            if (!Zotero.Beaver.background?.claimNotification(READER_TIP_POPUP_ID)) return;
+            if (!Zotero.Beaver.runtime?.claimNotification(READER_TIP_POPUP_ID)) return;
             setPref('onboardingReaderTipShownV2', true);
             logger('useOnboardingPopups: Showing reader tip popup');
             addFloatingPopupMessage({
@@ -157,7 +157,7 @@ export function useOnboardingPopups() {
         // the effect, and a pref written up front would retire the tip
         // without ever having shown it.
         const timerId = setTimeout(() => {
-            if (!Zotero.Beaver.background?.claimNotification(NOTE_TIP_POPUP_ID)) return;
+            if (!Zotero.Beaver.runtime?.claimNotification(NOTE_TIP_POPUP_ID)) return;
             setPref('onboardingNoteTipShown', true);
             logger('useOnboardingPopups: Showing note tip popup');
             addFloatingPopupMessage({

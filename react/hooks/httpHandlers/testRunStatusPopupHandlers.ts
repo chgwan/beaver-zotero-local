@@ -29,7 +29,7 @@ import {
 } from '../../atoms/runStatusPopup';
 
 const PREVIEW_KINDS = new Set<RunStatusPopupPreview['kind']>([
-    'running', 'approval', 'credit', 'batch', 'question', 'completed',
+    'running', 'approval', 'batch', 'question', 'completed',
 ]);
 
 export async function handleTestRunStatusPopupHttpRequest(request: any): Promise<any> {

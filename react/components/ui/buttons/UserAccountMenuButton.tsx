@@ -1,13 +1,8 @@
 import React from 'react';
 import MenuButton from '@beaver/agent-ui/primitives/MenuButton';
 import { MenuItem } from '@beaver/agent-ui/primitives/ContextMenu';
-import { SettingsIcon, UserIcon, LogoutIcon, BugIcon, InformationCircleIcon } from '../../icons/icons';
-import { isErrorReportDialogVisibleAtom } from '../../../atoms/ui';
-import { useAtomValue, useSetAtom } from 'jotai';
-import { updateRequiredAtom } from '../../../atoms/profile';
-import { logoutAtom, userAtom } from '../../../atoms/auth';
+import { SettingsIcon, UserIcon, InformationCircleIcon } from '../../icons/icons';
 import { openPreferencesWindow } from '../../../ui/openPreferencesWindow';
-import { localModeEnabledAtom } from '../../../atoms/localMode';
 
 interface UserAccountMenuButtonProps {
     className?: string;
@@ -15,61 +10,36 @@ interface UserAccountMenuButtonProps {
 }
 
 /**
- * The account menu's entries. Shared by the header button and the separate
- * window's account footer, so the two surfaces offer the same actions.
+ * The settings menu's entries. Always local: offers Settings and Get Help.
  */
 export function useAccountMenuItems(): MenuItem[] {
-    const updateRequired = useAtomValue(updateRequiredAtom);
-    const setErrorReportDialogVisible = useSetAtom(isErrorReportDialogVisibleAtom);
-    const logout = useSetAtom(logoutAtom);
-    const user = useAtomValue(userAtom);
-    const localMode = useAtomValue(localModeEnabledAtom);
-
-    // Settings is hidden when an update is required. Local mode has no Beaver
-    // account, so it offers none of the account entries.
     return [
-        ...(!updateRequired ? [{
+        {
             label: "Settings",
             onClick: () => openPreferencesWindow(),
             icon: SettingsIcon,
             disabled: false,
-        }] : []),
-        ...(!localMode ? [{
-            label: "Manage Account",
-            onClick: () => Zotero.launchURL(`${process.env.WEBAPP_BASE_URL}/login${user?.email ? `?email=${encodeURIComponent(user.email)}` : ''}`),
-            icon: UserIcon,
-            disabled: false,
-        }] : []),
+        },
         {
             label: "Get Help",
-            onClick: () => Zotero.launchURL(`${process.env.WEBAPP_BASE_URL}/docs/getting-started`),
+            onClick: () =>
+                Zotero.launchURL(
+                    process.env.WEBAPP_BASE_URL
+                        ? `${process.env.WEBAPP_BASE_URL}/docs/getting-started`
+                        : 'https://github.com/chgwan/beaver-zotero-local#readme',
+                ),
             icon: InformationCircleIcon,
             disabled: false,
         },
-        ...(!localMode ? [
-            {
-                label: "Report Error",
-                onClick: () => setErrorReportDialogVisible(true),
-                icon: BugIcon,
-                disabled: false,
-            },
-            {
-                label: "Logout",
-                onClick: async () => {
-                    logout();
-                },
-                icon: LogoutIcon,
-            },
-        ] : []),
     ];
 }
 
 /**
- * Button component that shows user account menu in a dropdown menu
+ * Button component that shows settings menu in a dropdown menu
  */
 const UserAccountMenuButton: React.FC<UserAccountMenuButtonProps> = ({
     className = '',
-    ariaLabel = 'User Account Menu',
+    ariaLabel = 'Beaver settings',
 }) => {
     const menuItems = useAccountMenuItems();
 
@@ -80,7 +50,7 @@ const UserAccountMenuButton: React.FC<UserAccountMenuButtonProps> = ({
             icon={UserIcon}
             className={className}
             ariaLabel={ariaLabel}
-            tooltipContent="User account and settings"
+            tooltipContent="Settings and help"
             showArrow={true}
         />
     );

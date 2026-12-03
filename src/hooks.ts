@@ -1,6 +1,6 @@
 import { InstanceLocalEndpoints } from './services/instanceLocalEndpoints';
 import { InstanceDocuments } from "./services/instanceDocuments";
-import { InstanceBackground } from "./services/instanceBackground";
+import { prepareServiceRealm } from './runtime/realm';
 import { ZOTERO_PLUGIN_CLIENT_TYPE } from "@beaver/agent-core/protocol/agentProtocol";
 import { setActionClient } from "@beaver/agent-core/types/actions";
 import { version } from "../package.json";
@@ -20,13 +20,11 @@ import {
     cleanupTableReaderRedirect,
     initTableReaderRedirect,
 } from "./services/artifacts/view/readerTableView";
-import { BackgroundExtractor } from "./services/backgroundExtractor";
-import { NewItemWatcher } from "./services/backgroundProcessing/newItemWatcher";
-import { ReconcilerService } from "./services/backgroundProcessing/reconciler";
 import { CitationService } from "./services/CitationService";
 import { BeaverDB } from "./services/database";
+import { LocalThreadStore } from "./services/threads/localThreadStore";
 import { DocumentCache } from "./services/documentCache";
-import { createInstanceAccount } from './services/instanceAccount';
+import { createLocalInstanceOwner } from './services/libraryScope';
 import { createInstanceTableFills } from './services/tableFills';
 import { InstancePreferences } from './services/instancePreferences';
 import { startCtBypassSync } from './services/ctBypassHosts';
@@ -51,7 +49,6 @@ import { InstanceAgentRuns } from "./services/agentRuns/registry";
 import { registerZoteroBusyContext, stopBusyContextHeartbeat } from "./services/busyContext";
 import { registerZoteroSyncPause } from "./services/syncPause";
 import { compareVersions } from "./utils/compareVersions";
-import { hasBackendConfiguration, resolveLocalMode } from "./utils/backendConfiguration";
 import { configurePDFForBeaver } from "./utils/configurePDFForBeaver";
 import { initLocale } from "./utils/locale";
 import { clearPref, getPref, setPref } from "./utils/prefs";
@@ -123,13 +120,16 @@ function stopLocalIngress(): void {
 
 async function disposeAccountServices(): Promise<void> {
     stopLocalIngress();
+    try {
+        if (addon.threads?.flushPendingWrites) {
+            await withShutdownTimeout(addon.threads.flushPendingWrites(), "flushThreads");
+        }
+    } catch (error) { ztoolkit.log(`flushThreads: ${error}`); }
     addon.threads.dispose();
+    addon.localThreadStore = undefined;
     addon.presence.dispose();
     try { addon.documents?.dispose(); } catch (error) { ztoolkit.log(`disposeDocuments: ${error}`); }
     addon.documents = undefined;
-    try { if (addon.background) await withShutdownTimeout(addon.background.dispose(), "disposeBackground"); }
-    catch (error) { ztoolkit.log(`disposeBackground: ${error}`); }
-    addon.background = undefined;
     try { addon.stopCtBypassSync?.(); } catch (error) { ztoolkit.log(`stopCtBypassSync: ${error}`); }
     addon.stopCtBypassSync = undefined;
     try { addon.preferences?.dispose(); } catch (error) { ztoolkit.log(`disposePreferences: ${error}`); }
@@ -207,7 +207,7 @@ let quitObserverRegistered = false;
 /**
  * Holds Zotero's quit until running table fills have flushed their last
  * commits: a blocker of the `quit-application` phase, which Gecko waits for
- * before tearing down the profile. The quit observer disposes the account
+ * before tearing down the profile. The quit observer disposes instance services
  * and closes the plugin database only after the same flush.
  */
 const tableFillsQuitBlocker = (): Promise<void> => (tableFillsPending() ? disposeTableFills() : Promise.resolve());
@@ -221,21 +221,27 @@ const quitObserver = {
         }
         // Close beaver.sqlite on quit-application, BEFORE the
         // profile-before-change barrier where Sqlite.sys.mjs waits for all
-        // connections. A running table fill flushes first: its last commit
-        // needs the account and the plugin realm's services, and the quit
-        // blocker holds this phase until it has.
+        // connections. A running table fill flushes first (its last commit
+        // needs the plugin realm's services, and the quit blocker holds this
+        // phase until it has), then instance services flush pending writes
+        // before the database closes.
         if (topic === "quit-application") {
             const teardown = () => {
-                void disposeAccountServices();
-                try {
-                    if (addon) {
-                        closePluginDatabase().catch((error: unknown) => {
-                            Zotero.logError(error as Error);
-                        });
-                    }
-                } catch (_) {
-                    // Best-effort — process is dying
-                }
+                void disposeAccountServices()
+                    .catch((error: unknown) => {
+                        Zotero.logError(error as Error);
+                    })
+                    .finally(() => {
+                        try {
+                            if (addon) {
+                                closePluginDatabase().catch((error: unknown) => {
+                                    Zotero.logError(error as Error);
+                                });
+                            }
+                        } catch (_) {
+                            // Best-effort — process is dying
+                        }
+                    });
             };
             if (tableFillsPending()) void disposeTableFills().finally(teardown);
             else teardown();
@@ -312,12 +318,6 @@ async function handleUpgrade(lastVersion: string, currentVersion: string) {
             ztoolkit.log(`handleUpgrade: Queued version notification for ${versionToNotify}.`);
         });
     }
-
-    // Upgrade to 0.11.2 or newer: re-embed items with corrected title/date field mappings
-    if (compareVersions(lastVersion, '0.11.2') < 0 && compareVersions(currentVersion, '0.11.2') >= 0) {
-        setPref('runEmbeddingFullDiff', true);
-        ztoolkit.log(`handleUpgrade: Upgrade detected to ${currentVersion}. Flag set for embedding full diff.`);
-    }
 }
 
 /**
@@ -373,6 +373,7 @@ async function onStartup() {
         return;
     }
 
+    prepareServiceRealm();
     registerQuitObserver();
     // Times the open Zotero transaction for the busy diagnostics.
     addon.transactionWatch.start();
@@ -400,26 +401,21 @@ async function onStartup() {
     // -------- Store plugin version --------
     addon.pluginVersion = version;
     addon.preferences ??= new InstancePreferences();
-    // Fixed for this plugin load: the account and the backend access policy
-    // read this flag, never the pref, so toggling the pref takes effect on the
-    // next plugin load instead of cutting off a live session.
-    // A build without Beaver server settings has no backend to reach, so it
-    // always runs in local mode.
-    const localModeState = resolveLocalMode(getPref('localMode'), hasBackendConfiguration());
-    addon.localMode = localModeState.localMode;
-    addon.localModeForced = localModeState.forced;
+    // Always-local builds have no Beaver backend to reach, so local mode is
+    // fixed on for every plugin load.
+    addon.localMode = true;
+    addon.localModeForced = true;
     // Local mode calls custom endpoints straight from Zotero; exempt the ones
     // addressed by IP from Certificate Transparency (see ctBypassHosts.ts).
     addon.stopCtBypassSync?.();
     addon.stopCtBypassSync = startCtBypassSync(addon.preferences, addon.localMode);
-    addon.account ??= createInstanceAccount();
-    addon.threads.start(addon.account);
-    // The UI below must still load if the account cannot start, so the user
+    addon.account ??= createLocalInstanceOwner();
+    // The UI below must still load if the library scope cannot start, so the user
     // can reach Preferences instead of seeing no Beaver at all.
     try {
         addon.account.start();
     } catch (error) {
-        ztoolkit.log("Account failed to start", error);
+        ztoolkit.log("Library scope failed to start", error);
         Zotero.logError(error as Error);
     }
     addon.localEndpoints ??= new InstanceLocalEndpoints();
@@ -449,6 +445,10 @@ async function onStartup() {
         await openPluginDatabase(dbConnection);
         await beaverDB.initDatabase(version);
 
+        const localThreadStore = new LocalThreadStore(beaverDB);
+        addon.localThreadStore = localThreadStore;
+        addon.threads.start(localThreadStore);
+
         // -------- Initialize Document Cache --------
         const documentCache = new DocumentCache(beaverDB);
         await documentCache.init();
@@ -465,24 +465,6 @@ async function onStartup() {
         // -------- Set installed version --------
         setPref('installedVersion', version);
         ztoolkit.log(`Installed version: ${getPref('installedVersion')}`);
-
-        // -------- Initialize background extraction processor --------
-        const backgroundExtractor = new BackgroundExtractor();
-        addon.backgroundExtractor = backgroundExtractor;
-        addon.background = new InstanceBackground();
-        await addon.background.start(addon.account!);
-        backgroundExtractor.start();
-        ztoolkit.log("BackgroundExtractor started");
-
-        // Whole-library producers are independently pref-gated. They only
-        // enumerate searchable libraries mirrored from the webpack profile.
-        const processingReconciler = new ReconcilerService();
-        addon.processingReconciler = processingReconciler;
-        processingReconciler.start();
-        const newItemWatcher = new NewItemWatcher();
-        addon.newItemWatcher = newItemWatcher;
-        newItemWatcher.start();
-        ztoolkit.log("Background processing producers started");
 
         try {
             const legacyContentCache = PathUtils.join(Zotero.Profile.dir, "beaver", "content-cache");
@@ -551,19 +533,6 @@ async function onStartup() {
         // If startup fails after opening the DB, close it immediately
         // to prevent AsyncShutdown timeout → FATAL ERROR crash.
         ztoolkit.log(`Startup failed, closing database: ${error}`);
-        // Stop the background extractor
-        try {
-            addon.newItemWatcher?.stop();
-            addon.newItemWatcher = undefined;
-            addon.processingReconciler?.stop();
-            addon.processingReconciler = undefined;
-            if (addon.backgroundExtractor) {
-                await addon.backgroundExtractor.stop();
-                addon.backgroundExtractor = undefined;
-            }
-        } catch (stopError) {
-            ztoolkit.log(`Failed to stop backgroundExtractor during startup error recovery: ${stopError}`);
-        }
         try {
             await closePluginDatabase();
         } catch (closeError) {
@@ -788,9 +757,8 @@ async function onMainWindowUnload(
         const shouldRunGlobalCleanup = isLastWindow && (isAppQuitting || isAppShuttingDown);
 
         // If this is a full shutdown, signal it BEFORE React unmount.
-        // React cleanup effects (useEmbeddingIndex, etc.)
-        // check this flag to skip fire-and-forget async operations that
-        // would otherwise outlive the plugin and cause segfaults.
+        // React cleanup effects check this flag to skip fire-and-forget
+        // async operations that would otherwise outlive the plugin and cause segfaults.
         if (shouldRunGlobalCleanup) {
             ztoolkit.log("onMainWindowUnload: Setting shutdown flag and cancelling in-flight operations");
             Zotero.__beaverShuttingDown = true;
@@ -872,28 +840,8 @@ async function onMainWindowUnload(
 
         // Global cleanup - only run when last window closes
 
-        addon.newItemWatcher?.stop();
-        addon.newItemWatcher = undefined;
-        addon.processingReconciler?.stop();
-        addon.processingReconciler = undefined;
-
-        // 2. Stop the background extraction processor. It owns the
-        //    background MuPDFWorkerClient and an in-flight extraction may
-        //    still be running; the stop() call aborts it cooperatively and
-        //    disposes the worker.
-        if (addon.backgroundExtractor) {
-            await withShutdownTimeout(
-                addon.backgroundExtractor.stop(),
-                "backgroundExtractor.stop",
-            );
-            addon.backgroundExtractor = undefined;
-        }
-
-        // 3. Terminate the remaining MuPDF worker(s). Sentencex lives
-        //    inside the worker and dies with `worker.terminate()`. With
-        //    `name` omitted, disposes any slot still alive (the hot one
-        //    in the steady state; the background slot was already
-        //    disposed by step 2).
+        // Terminate any active MuPDF worker(s). Sentencex lives
+        // inside the worker and dies with `worker.terminate()`.
         await withShutdownTimeout(disposeMuPDFWorker(), "disposeMuPDFWorker");
 
         addon.documentCache = undefined;
@@ -1121,12 +1069,6 @@ async function disposeAppServices(): Promise<void> {
     addon.transactionWatch.stop();
     await attempt('disposeAccount', disposeAccountServices);
     await attempt('cancelAllActiveTasks', () => cancelAllActiveTasks());
-    await attempt('newItemWatcher.stop', () => addon.newItemWatcher?.stop());
-    addon.newItemWatcher = undefined;
-    await attempt('processingReconciler.stop', () => addon.processingReconciler?.stop());
-    addon.processingReconciler = undefined;
-    await attempt('backgroundExtractor.stop', () => addon.backgroundExtractor?.stop());
-    addon.backgroundExtractor = undefined;
     await attempt('disposeMuPDFWorker', () => disposeMuPDFWorker(undefined, { force: true }));
     addon.documentCache = undefined;
     // Keep a failed connection available to bootstrap's independent DB fallback.
@@ -1174,18 +1116,6 @@ async function disposePlugin(): Promise<void> {
             addon.runtime.detachWindow(win);
         }
         disposeAgentRuns("Beaver plugin shutting down");
-
-        addon.newItemWatcher?.stop();
-        addon.newItemWatcher = undefined;
-        addon.processingReconciler?.stop();
-        addon.processingReconciler = undefined;
-
-        if (addon.backgroundExtractor) {
-            try {
-                await addon.backgroundExtractor.stop();
-            } catch (_e) { /* best-effort */ }
-            addon.backgroundExtractor = undefined;
-        }
 
         addon.documentCache = undefined;
         await disposeAccountServices();

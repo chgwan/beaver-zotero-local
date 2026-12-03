@@ -13,20 +13,16 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { connectMock, closeMock, sendApprovalResponseMock, sendQuestionResponseMock, sendCardAnswerMock, parkRunMock, isConnectedMock, transport } = vi.hoisted(() => ({
-    connectMock: vi.fn(),
-    // Like the real service, closing reports the close to the run's callbacks.
-    transport: { callbacks: null as null | { onClose?: (code: number, reason: string, wasClean: boolean) => void } },
-    closeMock: vi.fn(),
-    sendApprovalResponseMock: vi.fn(() => true),
-    sendQuestionResponseMock: vi.fn(() => true),
-    sendCardAnswerMock: vi.fn(() => true),
-    parkRunMock: vi.fn(async () => 'ended'),
-    isConnectedMock: vi.fn(() => true),
-}));
-
-vi.mock('@beaver/agent-core/transport/agentService', () => ({
-    agentService: {
+const { connectMock, closeMock, sendApprovalResponseMock, sendQuestionResponseMock, sendCardAnswerMock, parkRunMock, isConnectedMock, transport, mockAgentService } = vi.hoisted(() => {
+    const connectMock = vi.fn();
+    const transport = { callbacks: null as null | { onClose?: (code: number, reason: string, wasClean: boolean) => void } };
+    const closeMock = vi.fn();
+    const sendApprovalResponseMock = vi.fn(() => true);
+    const sendQuestionResponseMock = vi.fn(() => true);
+    const sendCardAnswerMock = vi.fn(() => true);
+    const parkRunMock = vi.fn(async () => 'ended');
+    const isConnectedMock = vi.fn(() => true);
+    const mockAgentService = {
         connect: connectMock,
         close: closeMock,
         cancel: vi.fn(),
@@ -42,8 +38,13 @@ vi.mock('@beaver/agent-core/transport/agentService', () => ({
         sendPark: vi.fn(() => true),
         sendCardAnswer: sendCardAnswerMock,
         parkRun: parkRunMock,
-    },
-    AgentConnectionError: class AgentConnectionError extends Error {},
+    } as any;
+    return { connectMock, closeMock, sendApprovalResponseMock, sendQuestionResponseMock, sendCardAnswerMock, parkRunMock, isConnectedMock, transport, mockAgentService };
+});
+
+vi.mock('../../../react/runtime/localAgentService', () => ({
+    localAgentService: mockAgentService,
+    activeAgentService: () => mockAgentService,
 }));
 vi.mock('@beaver/agent-core/transport/clientIdentity', () => ({
     resolveClientIdentity: vi.fn(() => ({ frontendVersion: '0.99.1-test', clientType: 'zotero-plugin', clientFeatures: [] })),
@@ -59,10 +60,6 @@ vi.mock('../../../src/services/systemNotifications', () => ({
     notifyRunComplete: vi.fn(),
     notifyUserQuestion: vi.fn(),
     notifyBatchApproval: vi.fn(),
-    notifyCreditConfirmation: vi.fn(),
-}));
-vi.mock('@beaver/agent-core/transport/supabaseClient', () => ({
-    supabase: { auth: { getSession: vi.fn(), refreshSession: vi.fn() } },
 }));
 vi.mock('../../../src/beaver-extract', () => ({ prewarmMuPDFWorker: vi.fn() }));
 vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
@@ -72,7 +69,6 @@ import type { ParkedDeferral, ParkedRun } from '@beaver/agent-core/agents/types'
 import { activeRunAtom, currentThreadIdAtom, threadRunsAtom } from '@beaver/agent-core/run-state/atoms';
 import { openParkedRunAtom } from '@beaver/agent-core/run-state/parkedRun';
 import { pendingQuestionsAtom } from '@beaver/agent-core/run-state/pendingQuestions';
-import { pendingCreditConfirmationsAtom } from '@beaver/agent-core/run-state/pendingCreditConfirmations';
 import { pendingTableCardsAtom, tableCardDraftsAtom } from '@beaver/agent-core/run-state/pendingTableCards';
 import { store } from '../../../react/store';
 import {
@@ -235,7 +231,6 @@ function resetChat(): void {
     chatStore().set(isWSChatPendingAtom, false);
     chatStore().set(pendingApprovalsAtom, new Map());
     chatStore().set(pendingQuestionsAtom, new Map());
-    chatStore().set(pendingCreditConfirmationsAtom, new Map());
     chatStore().set(pendingTableCardsAtom, new Map());
     chatStore().set(tableCardDraftsAtom, new Map());
     chatStore().set(clearParkedAnswersAtom);
@@ -726,44 +721,6 @@ describe('a resume waiting for the cards it shows again', () => {
         expect(parkableRunId(store.get)).toBeNull();
     });
 
-    it('parks the resume before sending a message written instead', async () => {
-        const { callbacks, resumeRunId } = await resume();
-        showAgain(callbacks);
-        await returnTool(callbacks, resumeRunId, 'call-1');
-        parkRunMock.mockImplementationOnce(async () => {
-            await finish(callbacks, resumeRunId, parked([approval('call-2'), question('call-3')]));
-            return 'ended';
-        });
-        const superseding = nextConnection();
-
-        await store.set(sendWSMessageAtom, 'something else');
-        const { request } = await superseding;
-
-        expect(parkRunMock).toHaveBeenCalledWith(resumeRunId, expect.any(Number));
-        expect(store.get(threadRunsAtom).at(-1)).toMatchObject({ id: resumeRunId, status: 'parked' });
-        expect(request.user_prompt.content).toBe('something else');
-        expect(request.user_prompt.deferred_results).toBeUndefined();
-        expect(request.expected_tail_run_id).toBe(resumeRunId);
-        expect(store.get(pendingApprovalsAtom).size).toBe(0);
-        expect(store.get(pendingQuestionsAtom).size).toBe(0);
-    });
-
-    it('drops a message written instead when the user leaves the chat while the resume parks', async () => {
-        const { callbacks, resumeRunId } = await resume();
-        showAgain(callbacks);
-        await returnTool(callbacks, resumeRunId, 'call-1');
-        parkRunMock.mockImplementationOnce(async () => {
-            store.set(threadNavigationSeqAtom, (seq) => seq + 1);
-            await finish(callbacks, resumeRunId, parked([approval('call-2'), question('call-3')]));
-            return 'ended';
-        });
-
-        await store.set(sendWSMessageAtom, 'something else');
-
-        expect(parkRunMock).toHaveBeenCalledTimes(1);
-        expect(connectMock).toHaveBeenCalledTimes(2);
-    });
-
     it('does not send a message while the resume still applies its answer', async () => {
         await resume();
 
@@ -809,7 +766,6 @@ describe('parkableRunId', () => {
         chatStore().set(isWSChatPendingAtom, false);
         chatStore().set(pendingApprovalsAtom, new Map());
         chatStore().set(pendingQuestionsAtom, new Map());
-        chatStore().set(pendingCreditConfirmationsAtom, new Map());
         chatStore().set(clearParkedAnswersAtom);
         chatStore().set(liveCardAnswersAtom, new Map());
     });
@@ -827,13 +783,6 @@ describe('parkableRunId', () => {
         const runId = await liveRunWaitingOnACard();
 
         expect(parkableRunId(store.get)).toBe(runId);
-    });
-
-    it('does not park a run waiting on a credit confirmation too', async () => {
-        await liveRunWaitingOnACard();
-        chatStore().set(pendingCreditConfirmationsAtom, new Map([['confirmation-1', {} as any]]));
-
-        expect(parkableRunId(store.get)).toBeNull();
     });
 
     it('does not park a run while an answer the user gave may be applying', async () => {

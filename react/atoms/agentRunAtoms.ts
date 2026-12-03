@@ -9,8 +9,8 @@
  */
 
 import { atom, Getter, Setter } from 'jotai';
-import { getCredentialGeneration, assertCredentialGeneration } from '@beaver/agent-core/transport/credentials';
 import { logger } from '@beaver/agent-core/platform/logger';
+import { assertCredentialGeneration, getCredentialGeneration } from '../utils/credentialGeneration';
 import type { ChargingPermissions } from '@beaver/agent-core/protocol/agentProtocol';
 import { MessageAttachment } from '@beaver/agent-core/types/attachments/apiTypes';
 import type { ZoteroCollection } from '@beaver/agent-core/types/zotero';
@@ -26,7 +26,6 @@ import {
 } from '@beaver/agent-core/run-state/atoms';
 import { citationsAtom, resetCitationMarkersAtom } from '@beaver/agent-core/citations/atoms';
 import { clearAllPendingQuestionsAtom } from '@beaver/agent-core/run-state/pendingQuestions';
-import { clearAllPendingCreditConfirmationsAtom } from '@beaver/agent-core/run-state/pendingCreditConfirmations';
 import { clearAllPendingBatchApprovalsAtom } from '@beaver/agent-core/run-state/pendingBatchApprovals';
 import { clearAllPendingTableCardsAtom } from '@beaver/agent-core/run-state/pendingTableCards';
 import { selectedModelAtom } from './models';
@@ -35,7 +34,6 @@ import { toMessageAttachment, toValidatedMessageAttachment, externalFileRecordTo
 import { serializeCollection, serializeZoteroLibrary } from '../../src/utils/zoteroSerializers';
 import { searchableLibraryIdsAtom } from './profile';
 import { addPopupMessageAtom } from '../utils/popupMessageUtils';
-import { completeCreditsFirstRunAtom } from './firstRun';
 import {
     readComposerDraft,
     restoreMissingComposerDraft,
@@ -167,8 +165,6 @@ export interface SendWSMessageOptions {
     origin?: PromptOrigin;
     /** Saved actions invoked as /command tokens in the message content */
     actions?: PromptAction[];
-    /** The feature-credit task this message was started for, from its setup card. */
-    featureTask?: string;
 }
 
 /**
@@ -192,7 +188,7 @@ const sendWSMessage = async (
         }) as Setter;
         set = inAccount(set);
         sessionSet = inAccount(sessionSet);
-        const { runIdOverride, permissionsOverride, origin, actions, featureTask } = options ?? {};
+        const { runIdOverride, permissionsOverride, origin, actions } = options ?? {};
         const isPending = get(isWSChatPendingAtom);
         logger('sendWSMessageAtom: Called at ' + Date.now() + ' with message: ' + message.substring(0, 50) + ' (isPending: ' + isPending + ')', 1);
 
@@ -205,9 +201,6 @@ const sendWSMessage = async (
             return;
         }
         if (port.retryCommitInFlight('sendWSMessageAtom')) return;
-
-        // A first message ends a feature-credits first run, as picking a task does.
-        void set(completeCreditsFirstRunAtom, featureTask ?? 'chat');
 
         // Dismiss any open diff preview before sending
         dismissDiffPreview();
@@ -483,7 +476,6 @@ const sendWSMessage = async (
             ...(toolRequests ? { tool_requests: toolRequests } : {}),
             ...(origin ? { origin } : {}),
             ...(actions?.length ? { actions } : {}),
-            ...(featureTask ? { feature_task: featureTask } : {}),
         };
 
         // Get current thread ID (null for new thread)
@@ -567,7 +559,6 @@ export const clearThreadAtom = atom(null, (_get, set) => {
     // Clear pending questions so a reset never leaves the composer disabled
     // behind an unanswerable card (pending approvals are left as-is here).
     chat.set(clearAllPendingQuestionsAtom);
-    chat.set(clearAllPendingCreditConfirmationsAtom);
     chat.set(clearAllPendingBatchApprovalsAtom);
     chat.set(clearAllPendingTableCardsAtom);
     chat.set(clearRunApprovalPolicyAtom);

@@ -5,42 +5,48 @@
  * must resolve to a tab that actually renders.
  */
 import { describe, expect, it } from 'vitest';
-import { isPreferenceTabVisible, resolvePreferenceTab } from '../../../react/components/preferences/preferenceTabs';
+import {
+    isPreferenceTabVisible,
+    resolvePreferenceTab,
+    type VisiblePreferencePageTab,
+} from '../../../react/components/preferences/preferenceTabs';
 
 describe('isPreferenceTabVisible', () => {
-    it('hides billing in local mode', () => {
-        expect(isPreferenceTabVisible('billing', true)).toBe(false);
+    it('hides billing and account tabs in always-local builds', () => {
+        expect(isPreferenceTabVisible('billing')).toBe(false);
+        expect(isPreferenceTabVisible('account')).toBe(false);
     });
 
-    it('shows billing outside local mode', () => {
-        expect(isPreferenceTabVisible('billing', false)).toBe(true);
-    });
-
-    it('shows every other tab in both modes', () => {
-        const otherTabs = ['general', 'sync', 'permissions', 'models', 'actions', 'advanced'] as const;
-        for (const tab of otherTabs) {
-            expect(isPreferenceTabVisible(tab, true)).toBe(true);
-            expect(isPreferenceTabVisible(tab, false)).toBe(true);
+    it('shows every visible tab', () => {
+        const visibleTabs: readonly VisiblePreferencePageTab[] = [
+            'general',
+            'sync',
+            'permissions',
+            'models',
+            'actions',
+            'advanced',
+        ];
+        for (const tab of visibleTabs) {
+            expect(isPreferenceTabVisible(tab)).toBe(true);
         }
+        // @ts-expect-error billing must be excluded from VisiblePreferencePageTab
+        const disallowedTab: VisiblePreferencePageTab = 'billing';
+        expect(disallowedTab).toBe('billing');
     });
 });
 
 describe('resolvePreferenceTab', () => {
-    it('falls back a billing request to General in local mode', () => {
-        expect(resolvePreferenceTab('billing', true)).toBe('general');
+    it('falls back billing and legacy account requests to General', () => {
+        expect(resolvePreferenceTab('billing')).toBe('general');
+        expect(resolvePreferenceTab('account')).toBe('general');
     });
 
-    it('keeps a billing request outside local mode', () => {
-        expect(resolvePreferenceTab('billing', false)).toBe('billing');
-    });
-
-    it('redirects the legacy "account" alias to General in either mode', () => {
-        expect(resolvePreferenceTab('account', true)).toBe('general');
-        expect(resolvePreferenceTab('account', false)).toBe('general');
-    });
-
-    it('passes through any other tab unchanged in either mode', () => {
-        expect(resolvePreferenceTab('sync', true)).toBe('sync');
-        expect(resolvePreferenceTab('advanced', false)).toBe('advanced');
+    it('passes through every visible tab unchanged', () => {
+        expect(resolvePreferenceTab('general')).toBe('general');
+        expect(resolvePreferenceTab('sync')).toBe('sync');
+        expect(resolvePreferenceTab('permissions')).toBe('permissions');
+        expect(resolvePreferenceTab('models')).toBe('models');
+        expect(resolvePreferenceTab('actions')).toBe('actions');
+        expect(resolvePreferenceTab('advanced')).toBe('advanced');
     });
 });

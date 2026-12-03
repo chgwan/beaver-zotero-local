@@ -1,68 +1,49 @@
 /**
- * Pure helpers behind the "Local Mode" settings group in ApiKeysSection.
+ * Pure helpers behind the "Local Mode" and "Search" settings groups in ApiKeysSection.
  *
- * Local mode is fixed at plugin startup (`Zotero.Beaver.localMode`, read once
- * in `onStartup`), but the preferences pane lets the user flip the `localMode`
- * pref live. `needsLocalModeRestart` detects that the pref and the running
- * process have drifted, so the UI can tell the user a restart is required.
- * `parseLocalMaxRoundsInput` turns the round-cap text field into the stored
- * preference value, treating blank input as the default cap (the
- * `localMaxRounds` pref's `0`) and rejecting anything that isn't a
- * non-negative integer without touching the stored value.
- * `showLocalRoundCap` keeps the local-only field out of cloud mode.
- *
- * The same file also backs the "Search" settings group: `parseLocalWebSearchMaxUsesInput`
- * mirrors the round-cap parser for `localWebSearchMaxUses`, and
- * `localWebSearchCapabilityLabel` / `localWebSearchDescription` turn the
- * selected model's hosted-search capability into the copy shown next to the
- * web-search checkbox.
+ * Always-local builds cannot toggle local mode off: `isLocalMode()`,
+ * `isLocalModeForced()`, `localModeEnabledAtom`, and `localModeForcedAtom`
+ * always resolve to `true`, and `localModeSettings` no longer exposes toggle
+ * or restart-needed helpers.
  */
-import { describe, expect, it } from 'vitest';
+import { createStore } from 'jotai';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as localModeSettings from '../../../react/components/preferences/localModeSettings';
 import {
     DEFAULT_LOCAL_WEB_SEARCH_MAX_USES,
     LOCAL_ROUND_CAP_DESCRIPTION,
     LOCAL_WEB_SEARCH_MAX_USES_DESCRIPTION,
     localWebSearchCapabilityLabel,
     localWebSearchDescription,
-    localModeToggleState,
-    needsLocalModeRestart,
     parseLocalMaxRoundsInput,
     parseLocalWebSearchMaxUsesInput,
-    showLocalRoundCap,
 } from '../../../react/components/preferences/localModeSettings';
+import {
+    isLocalMode,
+    isLocalModeForced,
+    localModeEnabledAtom,
+    localModeForcedAtom,
+} from '../../../react/atoms/localMode';
 import { DEFAULT_MAX_ROUNDS } from '@beaver/agent-local/config/localAgentConfig';
 
-describe('needsLocalModeRestart', () => {
-    it('is false when the pref matches the running process', () => {
-        expect(needsLocalModeRestart(true, true)).toBe(false);
-        expect(needsLocalModeRestart(false, false)).toBe(false);
-    });
-
-    it('is true when the pref has been flipped but not yet applied', () => {
-        expect(needsLocalModeRestart(true, false)).toBe(true);
-        expect(needsLocalModeRestart(false, true)).toBe(true);
-    });
+afterEach(() => {
+    vi.unstubAllGlobals();
 });
 
-describe('localModeToggleState', () => {
-    it('shows local mode on and locked when the build has no server settings', () => {
-        const state = localModeToggleState(false, true, true);
-        expect(state.checked).toBe(true);
-        expect(state.disabled).toBe(true);
-        expect(state.restartNeeded).toBe(false);
-        expect(state.description).toMatch(/always on/);
+describe('always-local lock', () => {
+    it('does not expose local-mode toggle or restart helpers', () => {
+        expect('localModeToggleState' in localModeSettings).toBe(false);
+        expect('needsLocalModeRestart' in localModeSettings).toBe(false);
+        expect('showLocalRoundCap' in localModeSettings).toBe(false);
     });
 
-    it('follows the preference and asks for a restart when it differs from the running mode', () => {
-        const state = localModeToggleState(true, false, false);
-        expect(state).toMatchObject({ checked: true, disabled: false, restartNeeded: true });
-        expect(state.description).toMatch(/Restart Zotero/);
-    });
-
-    it('needs no restart when the preference matches the running mode', () => {
-        const state = localModeToggleState(false, false, false);
-        expect(state).toMatchObject({ checked: false, disabled: false, restartNeeded: false });
-        expect(state.description).not.toMatch(/Restart Zotero/);
+    it('cannot be toggled off even if Zotero.Beaver flags are false', () => {
+        vi.stubGlobal('Zotero', { Beaver: { localMode: false, localModeForced: false } });
+        const store = createStore();
+        expect(isLocalMode()).toBe(true);
+        expect(isLocalModeForced()).toBe(true);
+        expect(store.get(localModeEnabledAtom)).toBe(true);
+        expect(store.get(localModeForcedAtom)).toBe(true);
     });
 });
 
@@ -80,18 +61,6 @@ describe('parseLocalMaxRoundsInput', () => {
         expect(parseLocalMaxRoundsInput('abc')).toBeNull();
         expect(parseLocalMaxRoundsInput('-5')).toBeNull();
         expect(parseLocalMaxRoundsInput('1.5')).toBeNull();
-    });
-});
-
-describe('showLocalRoundCap', () => {
-    it('hides the round cap while local mode is off', () => {
-        expect(showLocalRoundCap(false, false)).toBe(false);
-    });
-
-    it('shows it when local mode is on, or switched on pending a restart', () => {
-        expect(showLocalRoundCap(true, true)).toBe(true);
-        expect(showLocalRoundCap(true, false)).toBe(true);
-        expect(showLocalRoundCap(false, true)).toBe(true);
     });
 });
 

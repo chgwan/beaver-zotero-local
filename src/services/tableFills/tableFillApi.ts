@@ -3,34 +3,21 @@
  * `POST /tables/fill`, one row per request.
  */
 
-import { ApiService } from '@beaver/agent-core/transport/apiService';
 import {
+    ApiError,
     isApiError,
     isCredentialsBlockedError,
     isServerError,
     isSessionExpiredError,
     isSessionRefreshError,
 } from '@beaver/agent-core/types/apiErrors';
-import {
-    TABLE_FILL_API_PREFIX,
-    type TableFillDocumentKind,
-    type TableFillErrorCode,
-    type TableFillPricing,
-    type TableFillRequest,
-    type TableFillResponse,
+import type {
+    TableFillDocumentKind,
+    TableFillErrorCode,
+    TableFillPricing,
+    TableFillRequest,
+    TableFillResponse,
 } from '@beaver/agent-core/protocol/tableFillProtocol';
-import { gzipUtf8BytesChunked } from '../../utils/gzip';
-
-/**
- * Client-side ceiling for one row. The backend bounds a row by its own
- * deadline and answers first; this only frees the job's slot when the server
- * never answers. A request abandoned here is retried with the same key, which
- * the backend never charges twice.
- */
-const FILL_TIMEOUT_MS = 6 * 60_000;
-
-/** Bodies are deflated fast, in short slices, so the main thread stays free. */
-const FILL_GZIP_OPTIONS = { level: 1, yieldAfterChars: 256 * 1024 };
 
 /** A row's document as the shared helper serialized it. */
 export interface SerializedFillDocument {
@@ -92,23 +79,17 @@ export function classifyFillError(error: unknown): FillFailure {
     return { kind: 'retry', code: 'network' };
 }
 
-export class TableFillApiClient extends ApiService {
-    pricing(): Promise<TableFillPricing> {
-        return this.get<TableFillPricing>(`${TABLE_FILL_API_PREFIX}/pricing`, { timeoutMs: 30_000 });
+const LOCAL_TABLE_FILL_UNAVAILABLE = 'Table fill is unavailable in local-only mode.';
+
+export class TableFillApiClient {
+    async pricing(): Promise<TableFillPricing> {
+        throw new ApiError(503, 'Service Unavailable', LOCAL_TABLE_FILL_UNAVAILABLE, 'unavailable');
     }
 
-    /** Posts one row, gzip-compressed. Throws the transport's errors; see {@link classifyFillError}. */
-    async fill(body: string, assertDispatch?: () => void): Promise<TableFillResponse> {
+    /** Local-only stub rejecting with a typed unavailable error; see {@link classifyFillError}. */
+    async fill(_body: string, assertDispatch?: () => void): Promise<TableFillResponse> {
         assertDispatch?.();
-        const bytes = await gzipUtf8BytesChunked(new TextEncoder().encode(body), FILL_GZIP_OPTIONS);
-        assertDispatch?.();
-        // Checked again right before each fetch, a 401 retry included.
-        return await this.postRaw<TableFillResponse>(
-            `${TABLE_FILL_API_PREFIX}/fill`,
-            bytes,
-            { 'Content-Type': 'application/json', 'Content-Encoding': 'gzip' },
-            { timeoutMs: FILL_TIMEOUT_MS, assertDispatch },
-        );
+        throw new ApiError(503, 'Service Unavailable', LOCAL_TABLE_FILL_UNAVAILABLE, 'unavailable');
     }
 }
 

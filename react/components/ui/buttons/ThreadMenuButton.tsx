@@ -13,7 +13,7 @@ import { useAtomValue, useSetAtom } from 'jotai';
 import React, { useCallback, useState } from 'react';
 import { currentZoteroInstanceRef } from '../../../../src/utils/zoteroUtils';
 import { userAtom } from '../../../atoms/auth';
-import { localModeEnabledAtom } from '../../../atoms/localMode';
+import { LOCAL_USER_ID, localModeEnabledAtom } from '../../../atoms/localMode';
 import {
     currentThreadPinnedAtom,
     isPinPending,
@@ -90,12 +90,9 @@ export interface ThreadMenuVisibilityInput {
 /**
  * Which thread-menu entries to show, in order.
  *
- * Rename, pin, delete, "Open in Beaver window" and "Copy link to chat" all go
- * through the Beaver backend or a persisted, shareable thread record — neither
- * exists in local mode, so all five are hidden together rather than left to
- * fail against the blocked backend. Adjacent group dividers are hidden with
- * the groups they separate, so local mode never shows leading, trailing, or
- * consecutive separators.
+ * Rename, pin, delete, and "Open in Beaver window" operate against the local
+ * thread repository in local mode, so only "Copy link to chat" (which builds a
+ * hosted share URL) stays hidden in local mode.
  */
 export function threadMenuItemKeys({
     localMode,
@@ -104,9 +101,11 @@ export function threadMenuItemKeys({
     isDevelopment = false,
 }: ThreadMenuVisibilityInput): ThreadMenuItemKey[] {
     return [
-        ...(localMode ? [] : (['rename', 'pin', 'thread-actions-divider'] as ThreadMenuItemKey[])),
+        'rename',
+        'pin',
+        'thread-actions-divider',
         'find',
-        ...(!inWindow && !localMode ? (['open-in-window'] as ThreadMenuItemKey[]) : []),
+        ...(!inWindow ? (['open-in-window'] as ThreadMenuItemKey[]) : []),
         'clipboard-divider',
         'copy',
         ...(localMode ? [] : (['copy-link'] as ThreadMenuItemKey[])),
@@ -114,7 +113,8 @@ export function threadMenuItemKeys({
         'save-note',
         ...(hasFileExport ? (['file-export'] as ThreadMenuItemKey[]) : []),
         ...(isDevelopment ? (['developer-divider', 'copy-id'] as ThreadMenuItemKey[]) : []),
-        ...(localMode ? [] : (['delete-divider', 'delete'] as ThreadMenuItemKey[])),
+        'delete-divider',
+        'delete',
     ];
 }
 
@@ -163,14 +163,10 @@ const ThreadMenuButton: React.FC<ThreadMenuButtonProps> = ({
     const handleMenuToggle = useCallback((isOpen: boolean) => {
         if (!isOpen) return;
         forceUpdate({});
-        // Neither pin state nor finished-chat availability has a local-mode
-        // meaning: pin/delete/open-in-window are hidden entirely below, so
-        // there is nothing here for either read to back.
-        if (localMode) return;
         void resolvePinnedState();
         setAvailabilityPending(true);
         void store.set(refreshFinishedChatAvailabilityAtom).finally(() => setAvailabilityPending(false));
-    }, [resolvePinnedState, localMode]);
+    }, [resolvePinnedState]);
 
     // The menu's content is built when it is opened, so the runs and their tool
     // results are read then rather than subscribed to — subscribing would
@@ -367,13 +363,11 @@ const ThreadMenuButton: React.FC<ThreadMenuButtonProps> = ({
         // to one action behave differently: this one would drop a chat the
         // paginated window never held.
         const currentUser = store.get(userAtom);
-        const viewKey = currentUser
-            ? threadViewKey({
-                userId: currentUser.id,
-                showAll: store.get(showAllThreadInstancesAtom),
-                scope: currentZoteroInstanceRef(),
-            })
-            : undefined;
+        const viewKey = threadViewKey({
+            userId: currentUser?.id ?? LOCAL_USER_ID,
+            showAll: store.get(showAllThreadInstancesAtom),
+            scope: currentZoteroInstanceRef(),
+        });
         // The store owns confirmation/reconciliation and the shared
         // one-toggle-at-a-time guard.
         void setThreadPinned({ threadId: currentId, pinned: !isPinned, viewKey });

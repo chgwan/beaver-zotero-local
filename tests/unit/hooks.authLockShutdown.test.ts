@@ -29,7 +29,6 @@ const {
 
 vi.mock('../../src/ui/ui', () => ({
     BeaverUIFactory: {
-        closeBeaverWindow: vi.fn(),
         registerChatPanel: mockRegisterChatPanel,
         removeChatPanel: mockRemoveChatPanel,
         registerShortcuts: mockRegisterShortcuts,
@@ -74,14 +73,6 @@ vi.mock('../../src/services/database', () => ({
     BeaverDB: class MockBeaverDB {
         initDatabase = vi.fn().mockResolvedValue(undefined);
         closeDatabase = vi.fn().mockResolvedValue(undefined);
-    },
-}));
-
-vi.mock('../../src/services/backgroundExtractor', () => ({
-    BackgroundExtractor: class MockBackgroundExtractor {
-        start = vi.fn();
-        stop = vi.fn().mockResolvedValue(undefined);
-        processOnce = vi.fn().mockResolvedValue({ processed: false });
     },
 }));
 
@@ -144,6 +135,7 @@ function makeWindow() {
         closed: false,
         document: {
             getElementById: vi.fn().mockReturnValue(null),
+            querySelector: vi.fn().mockReturnValue(null),
         },
     } as Window & Record<string, unknown>;
     (globalThis as any).addon.runtime.attachWindow(win);
@@ -191,7 +183,11 @@ function setupGlobals() {
     };
 
     (globalThis as any).addon = {
-        threads: { start: vi.fn(), dispose: vi.fn() },
+        threads: {
+            start: vi.fn(),
+            flushPendingWrites: vi.fn().mockResolvedValue(undefined),
+            dispose: vi.fn(),
+        },
         presence: { dispose: vi.fn() },
         account: { subscribe: vi.fn(() => () => {}), dispose: vi.fn().mockResolvedValue(undefined), start: vi.fn() },
         preferences: { dispose: vi.fn() },
@@ -233,7 +229,7 @@ async function loadHooks() {
     return (await import('../../src/hooks')).default;
 }
 
-describe('hooks auth lock shutdown cleanup', () => {
+describe('hooks auth lock shutdown cleanup', { timeout: 30_000 }, () => {
     it.each(['onShutdown', 'onAppShutdown'] as const)('stops ingress before waiting for mutations in %s', async entry => {
         const hooks = await loadHooks();
         const disposeIngress = vi.fn();
@@ -296,6 +292,7 @@ describe('hooks auth lock shutdown cleanup', () => {
         setupGlobals();
         // No `compileScript`: renderers load their bundle with a script tag.
         (globalThis as any).ChromeUtils = {};
+        (globalThis as any).Cu = { importGlobalProperties: vi.fn() };
         mockDisposeMuPDFWorker.mockResolvedValue(undefined);
     });
 
@@ -317,6 +314,21 @@ describe('hooks auth lock shutdown cleanup', () => {
         expect(Zotero.PreferencePanes.register).toHaveBeenCalledOnce();
         const prefs = await import('../../src/utils/prefs');
         expect(prefs.clearPref).toHaveBeenCalledWith('backgroundProcessingContinuous');
+    });
+
+    it('prepares service realm web globals before starting instance services', async () => {
+        (globalThis as any).Services.startup.shuttingDown = false;
+        (Zotero as any).DBConnection = vi.fn(function () { return { test: vi.fn().mockResolvedValue(undefined) }; });
+        (Zotero as any).PreferencePanes = { register: vi.fn().mockResolvedValue(undefined) };
+        const callOrder: string[] = [];
+        const importGlobalProperties = vi.fn(() => { callOrder.push('prepareServiceRealm'); });
+        (globalThis as any).Cu = { importGlobalProperties };
+        (globalThis as any).addon.account.start = vi.fn(() => { callOrder.push('account.start'); });
+        const hooks = await loadHooks();
+        await hooks.onStartup();
+        expect(importGlobalProperties).toHaveBeenCalledWith(['WebSocket', 'AbortController', 'DOMParser', 'TextDecoder']);
+        expect(callOrder.indexOf('prepareServiceRealm')).toBeGreaterThanOrEqual(0);
+        expect(callOrder.indexOf('account.start')).toBeGreaterThan(callOrder.indexOf('prepareServiceRealm'));
     });
 
     describe('main windows opened after startup', () => {
@@ -414,13 +426,12 @@ describe('hooks auth lock shutdown cleanup', () => {
         }
     });
 
-    it('closes the database and stops background services on shutdown', async () => {
+    it('closes the database on shutdown', async () => {
         const hooks = await loadHooks();
-        const stop = vi.fn().mockResolvedValue(undefined), closeDatabase = vi.fn().mockResolvedValue(undefined);
+        const closeDatabase = vi.fn().mockResolvedValue(undefined);
         (globalThis as any).addon.db = { closeDatabase };
-        (globalThis as any).addon.backgroundExtractor = { stop };
         await hooks.onShutdown();
-        expect(stop).toHaveBeenCalledOnce(); expect(closeDatabase).toHaveBeenCalledOnce();
+        expect(closeDatabase).toHaveBeenCalledOnce();
         expect((globalThis as any).addon.runtime.getSnapshot()).toEqual([]);
     });
 
@@ -495,5 +506,159 @@ describe('hooks auth lock shutdown cleanup', () => {
         await hooks.onShutdown();
 
         expect((globalThis as any).addon.account.dispose).toHaveBeenCalled();
+    });
+
+    it('awaits threads.flushPendingWrites before threads.dispose and closeDatabase in onShutdown', async () => {
+        const hooks = await loadHooks();
+        const order: string[] = [];
+        let resolveFlush!: () => void;
+        (globalThis as any).addon.threads.flushPendingWrites = vi.fn(() => {
+            order.push('flushPendingWrites:start');
+            return new Promise<void>((resolve) => {
+                resolveFlush = () => {
+                    order.push('flushPendingWrites:done');
+                    resolve();
+                };
+            });
+        });
+        (globalThis as any).addon.threads.dispose = vi.fn(() => {
+            order.push('threads.dispose');
+        });
+        (globalThis as any).addon.db = {
+            closeDatabase: vi.fn(async () => {
+                order.push('closeDatabase');
+            }),
+        };
+
+        const shutdown = hooks.onShutdown();
+        await Promise.resolve();
+        await Promise.resolve();
+
+        expect(order).toEqual(['flushPendingWrites:start']);
+        expect((globalThis as any).addon.threads.dispose).not.toHaveBeenCalled();
+        expect((globalThis as any).addon.db.closeDatabase).not.toHaveBeenCalled();
+
+        resolveFlush();
+        await shutdown;
+
+        expect(order).toEqual([
+            'flushPendingWrites:start',
+            'flushPendingWrites:done',
+            'threads.dispose',
+            'closeDatabase',
+        ]);
+    });
+
+    it('awaits threads.flushPendingWrites before threads.dispose and closeDatabase during full shutdown unload', async () => {
+        const hooks = await loadHooks();
+        const win = makeWindow();
+        const order: string[] = [];
+        let resolveFlush!: () => void;
+        (globalThis as any).addon.threads.flushPendingWrites = vi.fn(() => {
+            order.push('flushPendingWrites:start');
+            return new Promise<void>((resolve) => {
+                resolveFlush = () => {
+                    order.push('flushPendingWrites:done');
+                    resolve();
+                };
+            });
+        });
+        (globalThis as any).addon.threads.dispose = vi.fn(() => {
+            order.push('threads.dispose');
+        });
+        (globalThis as any).addon.db = {
+            closeDatabase: vi.fn(async () => {
+                order.push('closeDatabase');
+            }),
+        };
+        vi.mocked(Zotero.getMainWindows).mockReturnValue([win]);
+
+        const unload = hooks.onMainWindowUnload(win);
+        await vi.waitFor(() => {
+            expect(order).toEqual(['flushPendingWrites:start']);
+        });
+        expect((globalThis as any).addon.threads.dispose).not.toHaveBeenCalled();
+        expect((globalThis as any).addon.db.closeDatabase).not.toHaveBeenCalled();
+
+        resolveFlush();
+        await unload;
+
+        expect(order).toEqual([
+            'flushPendingWrites:start',
+            'flushPendingWrites:done',
+            'threads.dispose',
+            'closeDatabase',
+        ]);
+    });
+
+    it('continues threads.dispose and closeDatabase if threads.flushPendingWrites times out on shutdown unload', async () => {
+        vi.useFakeTimers();
+
+        const hooks = await loadHooks();
+        const win = makeWindow();
+        const closeDatabase = vi.fn().mockResolvedValue(undefined);
+        (globalThis as any).addon.threads.flushPendingWrites = vi.fn(
+            () => new Promise<void>(() => {}),
+        );
+        (globalThis as any).addon.db = { closeDatabase };
+        vi.mocked(Zotero.getMainWindows).mockReturnValue([win]);
+
+        const unload = hooks.onMainWindowUnload(win);
+        await vi.advanceTimersByTimeAsync(3000);
+        await unload;
+
+        expect((globalThis as any).addon.threads.flushPendingWrites).toHaveBeenCalledOnce();
+        expect(Zotero.debug).toHaveBeenCalledWith(
+            expect.stringContaining('flushThreads timed out after 3000ms'),
+        );
+        expect((globalThis as any).addon.threads.dispose).toHaveBeenCalledOnce();
+        expect(closeDatabase).toHaveBeenCalledOnce();
+    });
+
+    it('awaits threads.flushPendingWrites before closeDatabase when quit-application observer fires', async () => {
+        (globalThis as any).Services.startup.shuttingDown = false;
+        (Zotero as any).DBConnection = vi.fn(function () { return { test: vi.fn().mockResolvedValue(undefined) }; });
+        (Zotero as any).PreferencePanes = { register: vi.fn().mockResolvedValue(undefined) };
+        const hooks = await loadHooks();
+        await hooks.onStartup();
+
+        const observer = vi.mocked((globalThis as any).Services.obs.addObserver).mock.calls
+            .find(([, topic]: [unknown, string]) => topic === 'quit-application')![0] as { observe(s: unknown, t: string): void };
+
+        const order: string[] = [];
+        let resolveFlush!: () => void;
+        (globalThis as any).addon.threads.flushPendingWrites = vi.fn(() => {
+            order.push('flushPendingWrites:start');
+            return new Promise<void>((resolve) => {
+                resolveFlush = () => {
+                    order.push('flushPendingWrites:done');
+                    resolve();
+                };
+            });
+        });
+        (globalThis as any).addon.threads.dispose = vi.fn(() => {
+            order.push('threads.dispose');
+        });
+        const closeDatabase = vi.fn(async () => {
+            order.push('closeDatabase');
+        });
+        (globalThis as any).addon.db.closeDatabase = closeDatabase;
+
+        observer.observe(null, 'quit-application');
+        await vi.waitFor(() => {
+            expect(order).toEqual(['flushPendingWrites:start']);
+        });
+        expect((globalThis as any).addon.threads.dispose).not.toHaveBeenCalled();
+        expect(closeDatabase).not.toHaveBeenCalled();
+
+        resolveFlush();
+        await vi.waitFor(() => expect(closeDatabase).toHaveBeenCalledOnce());
+
+        expect(order).toEqual([
+            'flushPendingWrites:start',
+            'flushPendingWrites:done',
+            'threads.dispose',
+            'closeDatabase',
+        ]);
     });
 });

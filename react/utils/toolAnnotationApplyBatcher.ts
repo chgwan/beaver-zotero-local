@@ -1,9 +1,8 @@
 import { store } from '../store';
 import { currentReaderAttachmentKeyAtom } from '../atoms/messageComposition';
-import { agentActionsService, AckActionLink } from '@beaver/agent-core/transport/clients/agentActionsService';
 import { logger } from '@beaver/agent-core/platform/logger';
 import { AnnotationResultData } from '@beaver/agent-core/types/agentActions/base';
-import { updateAgentActionsAtom, AgentAction, AgentActionUpdate, isAnnotationAgentAction } from '../agents/agentActions';
+import { updateAgentActionsAtom, AgentAction, isAnnotationAgentAction } from '../agents/agentActions';
 import { applyAnnotation } from './annotationActions';
 
 const DEFAULT_FLUSH_TIMEOUT_MS = 250;
@@ -26,11 +25,6 @@ type AnnotationBatchItem = {
     runId: string;
     toolcallId: string;
     actions: AnnotationAgentAction[];
-};
-
-type AckEntry = {
-    toolcallId: string;
-    action: AnnotationAgentAction;
 };
 
 export class ToolAnnotationApplyBatcher {
@@ -117,19 +111,13 @@ export class ToolAnnotationApplyBatcher {
             logger('AnnotationBatcher: no current reader, skipping annotation application', 2);
         }
 
-        const ackRequests = new Map<string, AckEntry[]>();
-        const ackIndex = new Map<string, AckEntry>();
-        const ackErrorUpdates: AgentActionUpdate[] = [];
-        const errorActionsToPersist: Array<{ actionId: string; errorMessage: string }> = [];
-        const ackErrorsToPersist: Array<{ actionId: string; detail: string }> = [];
-
         for (const item of batch) {
             const appliedActions = await Promise.all(
                 item.actions.map((action) => this.applySingleAction(action, currentReaderKey))
             );
 
             // Update state for all actions in this batch item
-            store.set(updateAgentActionsAtom, 
+            store.set(updateAgentActionsAtom,
                 appliedActions.map((action) => ({
                     id: action.id,
                     status: action.status,
@@ -137,113 +125,6 @@ export class ToolAnnotationApplyBatcher {
                     error_message: action.error_message,
                 }))
             );
-
-            appliedActions
-                .filter((action) => action.status === 'applied' && action.result_data?.zotero_key)
-                .forEach((action) => {
-                    const existing = ackIndex.get(action.id);
-                    if (existing) {
-                        logger(`AnnotationBatcher: duplicate action ${action.id} received for ack, ignoring duplicate`, 2);
-                        return;
-                    }
-
-                    const entry: AckEntry = { toolcallId: item.toolcallId, action };
-                    if (!ackRequests.has(item.runId)) {
-                        ackRequests.set(item.runId, []);
-                    }
-                    ackRequests.get(item.runId)!.push(entry);
-                    ackIndex.set(action.id, entry);
-                });
-
-            appliedActions
-                .filter((action) => action.status === 'error')
-                .forEach((action) => {
-                    errorActionsToPersist.push({
-                        actionId: action.id,
-                        errorMessage: action.error_message || 'Failed to apply action',
-                    });
-                });
-        }
-
-        for (const [runId, entries] of ackRequests.entries()) {
-            try {
-                const links: AckActionLink[] = entries.map(({ action }) => ({
-                    action_id: action.id,
-                    result_data: action.result_data as AnnotationResultData,
-                }));
-
-                const response = await agentActionsService.acknowledgeActions(runId, links);
-
-                if (response.errors.length > 0) {
-                    response.errors.forEach((ackError) => {
-                        const entry = ackIndex.get(ackError.action_id);
-                        if (!entry) {
-                            logger(
-                                `AnnotationBatcher: ack error for unknown action ${ackError.action_id}: ${ackError.detail}`,
-                                1
-                            );
-                            return;
-                        }
-
-                        ackErrorUpdates.push({
-                            id: ackError.action_id,
-                            status: 'error',
-                            error_message: ackError.detail,
-                        });
-                        ackErrorsToPersist.push({
-                            actionId: ackError.action_id,
-                            detail: ackError.detail,
-                        });
-                    });
-                }
-            } catch (error: any) {
-                logger(
-                    `AnnotationBatcher: failed to acknowledge actions for run ${runId}: ${error?.message || error}`,
-                    1
-                );
-            }
-        }
-
-        if (ackErrorUpdates.length > 0) {
-            store.set(updateAgentActionsAtom, ackErrorUpdates);
-        }
-
-        const backendUpdatePromises: Promise<void>[] = [];
-
-        errorActionsToPersist.forEach(({ actionId, errorMessage }) => {
-            backendUpdatePromises.push((async () => {
-                try {
-                    await agentActionsService.updateAction(actionId, {
-                        status: 'error',
-                        error_message: errorMessage,
-                    });
-                } catch (error: any) {
-                    logger(
-                        `AnnotationBatcher: failed to persist error status for action ${actionId}: ${error?.message || error}`,
-                        1
-                    );
-                }
-            })());
-        });
-
-        ackErrorsToPersist.forEach(({ actionId, detail }) => {
-            backendUpdatePromises.push((async () => {
-                try {
-                    await agentActionsService.updateAction(actionId, {
-                        status: 'error',
-                        error_message: detail,
-                    });
-                } catch (error: any) {
-                    logger(
-                        `AnnotationBatcher: failed to update backend for ack error ${actionId}: ${error?.message || error}`,
-                        1
-                    );
-                }
-            })());
-        });
-
-        if (backendUpdatePromises.length > 0) {
-            await Promise.all(backendUpdatePromises);
         }
     }
 

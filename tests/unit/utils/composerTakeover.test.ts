@@ -8,27 +8,9 @@
 import { describe, expect, it } from 'vitest';
 
 import type { PendingBatchApproval } from '@beaver/agent-core/run-state/pendingBatchApprovals';
-import type { PendingCreditConfirmation } from '@beaver/agent-core/run-state/pendingCreditConfirmations';
 import type { PendingQuestion } from '@beaver/agent-core/run-state/pendingQuestions';
 import { selectComposerTakeover } from '@beaver/agent-ui/chat/composerTakeover';
 import type { PendingTableCard } from '@beaver/agent-core/run-state/pendingTableCards';
-
-function confirmation(id = 'conf-1'): PendingCreditConfirmation {
-    return {
-        confirmationId: id,
-        runId: 'run-1',
-        threadId: 'thread-1',
-        title: 'Continue?',
-        message: 'Over your limit.',
-        details: [],
-        approveLabel: 'Continue',
-        declineLabel: 'Wrap up now',
-        pendingCredits: 4,
-        projectedTotalCredits: 9,
-        threshold: 5,
-        timeoutSeconds: 300,
-    };
-}
 
 function question(toolcallId = 'call-1'): PendingQuestion {
     return {
@@ -57,7 +39,10 @@ function batchApproval(id = 'approval-1'): PendingBatchApproval {
     };
 }
 
-const noConfirmations = new Map<string, PendingCreditConfirmation>();
+function tableCard(cardId = 'card-1'): PendingTableCard {
+    return { card_id: cardId, toolcall_id: 'call-2' } as PendingTableCard;
+}
+
 const noQuestions = new Map<string, PendingQuestion>();
 
 describe('selectComposerTakeover', () => {
@@ -65,39 +50,35 @@ describe('selectComposerTakeover', () => {
         expect(
             selectComposerTakeover({
                 pendingApprovalCount: 0,
-                creditConfirmations: noConfirmations,
                 questions: noQuestions,
             }),
         ).toEqual({ kind: 'input' });
     });
 
-    it('picks the batch approval over a credit confirmation and a question', () => {
-        // The batch gates the work the credits would be spent on, and
-        // declining it can remove the cost altogether.
+    it('picks the batch approval over a table card and a question', () => {
         const takeover = selectComposerTakeover({
             pendingApprovalCount: 0,
             batchApprovals: new Map([['approval-1', batchApproval()]]),
-            creditConfirmations: new Map([['conf-1', confirmation()]]),
+            tableCards: new Map([['card-1', tableCard()]]),
             questions: new Map([['call-1', question()]]),
         });
 
         expect(takeover).toEqual({ kind: 'batch-approval', approval: batchApproval() });
     });
 
-    it('picks the credit confirmation over a pending question', () => {
+    it('picks the table card over a pending question', () => {
         const takeover = selectComposerTakeover({
             pendingApprovalCount: 0,
-            creditConfirmations: new Map([['conf-1', confirmation()]]),
+            tableCards: new Map([['card-1', tableCard()]]),
             questions: new Map([['call-1', question()]]),
         });
 
-        expect(takeover).toEqual({ kind: 'credit-confirmation', confirmation: confirmation() });
+        expect(takeover).toEqual({ kind: 'table-card', card: tableCard() });
     });
 
     it('picks the question when only a question is pending', () => {
         const takeover = selectComposerTakeover({
             pendingApprovalCount: 0,
-            creditConfirmations: noConfirmations,
             questions: new Map([['call-1', question()]]),
         });
 
@@ -105,11 +86,9 @@ describe('selectComposerTakeover', () => {
     });
 
     it('keeps InputArea when agent-action approvals are pending, whatever else waits', () => {
-        // Those approvals are answered on the action cards in the stream, and
-        // InputArea owns that flow — a takeover would hide them.
         const takeover = selectComposerTakeover({
             pendingApprovalCount: 1,
-            creditConfirmations: new Map([['conf-1', confirmation()]]),
+            tableCards: new Map([['card-1', tableCard()]]),
             questions: new Map([['call-1', question()]]),
         });
 
@@ -117,13 +96,11 @@ describe('selectComposerTakeover', () => {
     });
 
     it('reads an omitted member as no such state, not as a missing argument', () => {
-        // A client without an approval flow or a question panel reports only
-        // what it can render; the remaining precedence must not change.
         const takeover = selectComposerTakeover({
-            creditConfirmations: new Map([['conf-1', confirmation()]]),
+            tableCards: new Map([['card-1', tableCard()]]),
         });
 
-        expect(takeover).toEqual({ kind: 'credit-confirmation', confirmation: confirmation() });
+        expect(takeover).toEqual({ kind: 'table-card', card: tableCard() });
         expect(selectComposerTakeover({})).toEqual({ kind: 'input' });
     });
 
@@ -131,16 +108,16 @@ describe('selectComposerTakeover', () => {
         const empty = selectComposerTakeover({
             pendingApprovalCount: 0,
             batchApprovals: new Map<string, PendingBatchApproval>(),
-            creditConfirmations: new Map([['conf-1', confirmation()]]),
+            tableCards: new Map([['card-1', tableCard()]]),
             questions: noQuestions,
         });
         const omitted = selectComposerTakeover({
             pendingApprovalCount: 0,
-            creditConfirmations: new Map([['conf-1', confirmation()]]),
+            tableCards: new Map([['card-1', tableCard()]]),
             questions: noQuestions,
         });
 
-        expect(empty).toEqual({ kind: 'credit-confirmation', confirmation: confirmation() });
+        expect(empty).toEqual({ kind: 'table-card', card: tableCard() });
         expect(omitted).toEqual(empty);
     });
 
@@ -153,29 +130,19 @@ describe('selectComposerTakeover', () => {
         expect(takeover).toEqual({ kind: 'input' });
     });
 
-    it('takes the first confirmation when several are somehow live', () => {
+    it('takes the first entry when several are live in a map', () => {
         const takeover = selectComposerTakeover({
             pendingApprovalCount: 0,
-            creditConfirmations: new Map([
-                ['conf-1', confirmation('conf-1')],
-                ['conf-2', confirmation('conf-2')],
+            tableCards: new Map([
+                ['card-1', tableCard('card-1')],
+                ['card-2', tableCard('card-2')],
             ]),
             questions: noQuestions,
         });
 
         expect(takeover).toEqual({
-            kind: 'credit-confirmation',
-            confirmation: confirmation('conf-1'),
+            kind: 'table-card',
+            card: tableCard('card-1'),
         });
-    });
-
-    it('puts a table card after a batch approval and before a credit confirmation', () => {
-        const card = { card_id: 'card-1', toolcall_id: 'call-2' } as PendingTableCard;
-        const tableCards = new Map([['card-1', card]]);
-        expect(selectComposerTakeover({ tableCards, creditConfirmations: new Map([['conf-1', confirmation()]]) }))
-            .toEqual({ kind: 'table-card', card });
-        expect(selectComposerTakeover({ tableCards, batchApprovals: new Map([['approval-1', batchApproval()]]) }).kind)
-            .toBe('batch-approval');
-        expect(selectComposerTakeover({ tableCards, pendingApprovalCount: 1 })).toEqual({ kind: 'input' });
     });
 });

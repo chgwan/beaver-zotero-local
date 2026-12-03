@@ -10,12 +10,7 @@ import { loadThreadAtom, newThreadAtom } from './atoms/threads';
 import { userIdAtom } from './atoms/auth';
 import { attachThreadProjection } from './runtime/threadProjection';
 import type { WSAgentActionExecuteRequest } from '@beaver/agent-core/protocol/agentProtocol';
-import { ZOTERO_AGENT_NAME, ZOTERO_PLUGIN_CLIENT_TYPE } from '@beaver/agent-core/protocol/agentProtocol';
-import { getTransportConfigurationError, setTransportConfig } from '@beaver/agent-core/transport/config';
-import { setBackendAccessPolicy } from '@beaver/agent-core/transport/backendAccessPolicy';
-import { setCredentialAdapter } from '@beaver/agent-core/transport/credentials';
-import { setSupabaseClientProvider } from '@beaver/agent-core/transport/supabaseClient';
-import { setThreadAgentName } from '@beaver/agent-core/transport/threadService';
+import { ZOTERO_PLUGIN_CLIENT_TYPE } from '@beaver/agent-core/protocol/agentProtocol';
 import type { ActionCategoryFilter } from '@beaver/agent-core/types/actions';
 import { setActionClient } from '@beaver/agent-core/types/actions';
 import React from 'react';
@@ -33,17 +28,20 @@ import type { AgentAction } from './agents/agentActions';
 import { attachWindowRunSession } from './runtime/windowRunSession';
 import { attachDeferredDiffPreview } from './utils/diffPreviewCoordinator';
 import { buildZoteroApplicationState } from './atoms/applicationState';
-import { sessionAtom } from './atoms/auth';
-import { isBackgroundWorkerRunningAtom } from './atoms/backgroundExtraction';
 import { currentMessageContentAtom, currentReaderAttachmentAtom, currentMessageItemsAtom, addItemToCurrentMessageItemsAtom, removeItemFromMessageAtom } from './atoms/messageComposition';
 import { allRunsAtom } from '@beaver/agent-core/run-state/atoms';
 import { flattenRunParts, selectRunForInspection } from './runtime/runPartsInspector';
 import { threadWarningsAtom } from './atoms/warnings';
 import { isTableToolName } from '@beaver/agent-core/run-state/tableResults';
-import { selectedModelAtom, validateSelectedModelAtom } from './atoms/models';
-import { isLocalMode } from './atoms/localMode';
+import { refreshCustomModelsAtom, selectedModelAtom, validateSelectedModelAtom } from './atoms/models';
 import { preferencesRevisionAtom } from './atoms/preferences';
-import { accountGenerationAtom, accountRevisionAtom, isProfileLoadedAtom, profileWithPlanAtom, searchableLibraryIdsAtom } from './atoms/profile';
+import {
+    accountGenerationAtom,
+    accountRevisionAtom,
+    localZoteroLibrariesAtom,
+    localZoteroLibrariesInitializedAtom,
+    searchableLibraryIdsAtom,
+} from './atoms/profile';
 import { runStatusPopupEnabledAtom } from './atoms/runStatusPopup';
 import { isLibraryTabAtom, isSidebarVisibleAtom, PreferencePageTab, selectedZoteroTabIdAtom } from './atoms/ui';
 import { currentNoteItemAtom } from './atoms/zoteroContext';
@@ -56,23 +54,16 @@ import TableTabView, { type TableViewCommands } from './components/tables/TableT
 import type { TableRef } from '../src/services/artifacts/tableItemIdentity';
 import type { TableFocusTarget, TableTabHandle, TableTabMountOptions, TableTabRequest } from '../src/ui/tableTabTypes';
 import { eventManager } from './events/eventManager';
-import { useAuth } from './hooks/useAuth';
-import { useBackgroundProcessingStatus } from './hooks/useBackgroundProcessingStatus';
-import { useBackgroundProcessingWelcome } from './hooks/useBackgroundProcessingWelcome';
-import { useBackgroundWorkerStatus } from './hooks/useBackgroundWorkerStatus';
 import { useContextMenuActionHandler } from './hooks/useContextMenuActionHandler';
-import { useEmbeddingIndex } from './hooks/useEmbeddingIndex';
 import { registerWindowTestCommands } from './hooks/useHttpEndpoints';
 import { useInterruptedThreadPopup } from './hooks/useInterruptedThreadPopup';
 import { useOnboardingPopups } from './hooks/useOnboardingPopups';
-import { useProfileSync } from './hooks/useProfileSync';
 import { useReaderAnnotationActionHandler } from './hooks/useReaderAnnotationActionHandler';
 import { useReaderSelectionActionHandler } from './hooks/useReaderSelectionActionHandler';
 import { useReaderTabSelection } from './hooks/useReaderTabSelection';
 import { useReaderVisualizerActionHandler } from './hooks/useReaderVisualizerActionHandler';
 import { useRunStatusTip } from './hooks/useRunStatusTip';
 import { useNoteExportTip } from './hooks/useNoteExportTip';
-import { useFeatureCreditCompletions } from './hooks/useFeatureCreditCompletions';
 import { useSyncSuppression } from './hooks/useSyncSuppression';
 import { useThreadProtocolHandler } from './hooks/useThreadProtocolHandler';
 import { useToggleSidebar } from './hooks/useToggleSidebar';
@@ -80,7 +71,6 @@ import { useUpgradeHandler } from './hooks/useUpgradeHandler';
 import { useZoteroContext } from './hooks/useZoteroContext';
 import { useZoteroTabSelection } from './hooks/useZoteroTabSelection';
 import { registerZoteroHost } from './host/zotero';
-import { attachAccountProjection } from './runtime/accountProjection';
 import { openNote, openReader } from './runtime/navigation';
 import { captureOperationContext } from './runtime/operationContext';
 import { getContextWindow, getWindowRuntime, initializeWindowRuntime } from './runtime/windowRuntime';
@@ -132,37 +122,7 @@ registerZoteroClientIdentity();
 // the same value from `src/hooks.ts` for its own copy of that module state.
 setActionClient(ZOTERO_PLUGIN_CLIENT_TYPE);
 
-// Scope every thread list to the Zotero agent, matching the agent name the
-// backend stamps on threads this client creates. Without it the list would
-// also show threads created by the user's other Beaver clients.
-setThreadAgentName(ZOTERO_AGENT_NAME);
-
-const instanceAccount = Zotero.Beaver.account;
-if (!instanceAccount) throw new Error('Instance account service unavailable');
-// Register the backend endpoints. The `process.env` reads live here rather
-// than in the transport layer because they only work under a bundler that
-// substitutes them at build time; other hosts resolve the same values at
-// runtime. Must run before the first backend request or Supabase client use.
-setTransportConfig({
-    apiBaseUrl: process.env.API_BASE_URL ?? '',
-    supabaseUrl: process.env.SUPABASE_URL ?? '',
-    supabaseAnonKey: process.env.SUPABASE_ANON_KEY ?? '',
-}, instanceAccount.getTransportConfig());
-setSupabaseClientProvider(() => instanceAccount.client);
-setCredentialAdapter({
-    auth: instanceAccount.auth,
-    getGeneration: () => instanceAccount.getGeneration(),
-    reportSessionRejected: generation => { void instanceAccount.reportSessionRejected(generation); },
-});
-// Local mode reaches no Beaver server. Same probe as the plugin realm's, so
-// both bundles' copies of the transport layer agree: it answers from the
-// value at bundle load, which local mode is fixed to, and so keeps blocking
-// after the plugin object is torn down.
-const backendBlockedForLocalMode = isLocalMode();
-setBackendAccessPolicy(() => !backendBlockedForLocalMode);
-// Local mode never receives the backend model list, so a remembered hosted
-// model cannot run; fall back to a custom one before the first send.
-if (isLocalMode()) store.set(validateSelectedModelAtom);
+store.set(validateSelectedModelAtom);
 
 // Register the Zotero busy-context snapshot attached to outgoing WS
 // diagnostics, and the sync-pause resume handler released when a mutating
@@ -176,20 +136,11 @@ registerZoteroSyncPause();
  * Initializes hooks once per main-window renderer and populates its local store.
  */
 const GlobalContextInitializer = () => {
-    // Handle Supabase authentication
-    useAuth();
-
-    // Handle embedding index
-    useEmbeddingIndex();
-
     // Handle plugin upgrade tasks
     useUpgradeHandler();
 
     // Suppress Zotero auto-sync while mutating agent runs are active.
     useSyncSuppression();
-
-    // Realtime listener for user profile
-    useProfileSync();
 
     // Control visibility of the sidebar (e.g., setup global listeners/state)
     useToggleSidebar();
@@ -220,14 +171,6 @@ const GlobalContextInitializer = () => {
 
     // One-time tip about exporting, once Beaver has created a note
     useNoteExportTip();
-
-    // Completion cards for earned feature credits
-    useFeatureCreditCompletions();
-
-    // Mirror background extraction activity into the shared Jotai store
-    useBackgroundWorkerStatus();
-
-    useBackgroundProcessingWelcome();
 
     // Table fills a chat waits on: the waiting window resumes the run with the result.
     React.useEffect(() => watchJobCalls(), []);
@@ -411,7 +354,18 @@ export function initializeRuntime(runtime: WindowRuntime) {
     if (runtime.kind !== "table") attachWindowRunSession(runtime);
     Zotero.Beaver.runtime.addWindowCleanup(runtime, registerTableLocalCommands(runtime.hostWindow, runtime.id, { activateCitation: activateStoredCitation }));
     runtime.hostWindow.__beaverJotaiStore = store;
-    if (!getTransportConfigurationError()) attachAccountProjection(runtime);
+    const unsubscribeAccount = Zotero.Beaver.account?.subscribe((snapshot) => {
+        store.set(accountGenerationAtom, snapshot.generation);
+        store.set(accountRevisionAtom, snapshot.revision);
+        store.set(localZoteroLibrariesAtom, snapshot.libraries);
+        store.set(localZoteroLibrariesInitializedAtom, snapshot.scopeReady);
+    });
+    if (unsubscribeAccount) Zotero.Beaver.runtime.addWindowCleanup(runtime, unsubscribeAccount);
+    const unsubscribePrefs = Zotero.Beaver.preferences?.subscribe((change) => {
+        store.set(preferencesRevisionAtom, change.revision);
+        if (change.key === 'customChatModels') store.set(refreshCustomModelsAtom);
+    });
+    if (unsubscribePrefs) Zotero.Beaver.runtime.addWindowCleanup(runtime, unsubscribePrefs);
     Zotero.Beaver.runtime.subscribeWindow(runtime, 'notification:popup', detail => {
         store.set(addPopupMessageAtom, detail);
     });
@@ -507,8 +461,6 @@ export function inspectRuntime(request?: { runId?: string; command?: string; thr
         case 'account-state':
             return {
                 generation: store.get(accountGenerationAtom), revision: store.get(accountRevisionAtom),
-                authenticated: !!store.get(sessionAtom), profileLoaded: store.get(isProfileLoadedAtom),
-                identityMatches: store.get(sessionAtom)?.user.id === store.get(profileWithPlanAtom)?.user_id,
                 scope: store.get(searchableLibraryIdsAtom), preferencesRevision: store.get(preferencesRevisionAtom),
                 runStatusPopupEnabled: store.get(runStatusPopupEnabledAtom),
             };
@@ -535,7 +487,6 @@ export function inspectRuntime(request?: { runId?: string; command?: string; thr
         selectedTabId: store.get(selectedZoteroTabIdAtom),
         hasReaderAttachment: !!store.get(currentReaderAttachmentAtom),
         noteItemId: store.get(currentNoteItemAtom)?.id ?? null,
-        backgroundRunning: store.get(isBackgroundWorkerRunningAtom),
         roots: mountedSurfaceCount(),
     };
 }

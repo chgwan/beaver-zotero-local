@@ -1,5 +1,3 @@
-import { agentRunService } from "@beaver/agent-core/transport/agentService";
-
 export const RESPONSE_FINISH_MESSAGE = "Available when this response finishes.";
 
 export function hasThreadWriter(threadId: string): boolean {
@@ -8,16 +6,7 @@ export function hasThreadWriter(threadId: string): boolean {
         .claims.some((claim) => claim.threadId === threadId);
 }
 
-/** A persisted terminal run alone does not establish reservation settlement. */
+/** Whether a chat is idle and safe to open in another window. */
 export async function isFinishedChat(threadId: string): Promise<boolean> {
-    if (!threadId || hasThreadWriter(threadId)) return false;
-    // Local mode has no server-persisted run history to settle against, and
-    // the backend access policy blocks this call outright.
-    if (Zotero.Beaver?.localMode === true) return false;
-    try {
-        const snapshot = await agentRunService.getThreadActivity(threadId);
-        return snapshot.activity?.state === "idle" && !hasThreadWriter(threadId);
-    } catch {
-        return false;
-    }
+    return Boolean(threadId) && !hasThreadWriter(threadId);
 }

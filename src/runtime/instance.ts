@@ -39,6 +39,7 @@ export class BeaverInstance {
     private disposed = false;
     private subscriptions = new Map<WindowRuntime, Set<() => void>>();
     private notifications = new Map<string, Set<(detail: any) => void>>();
+    private claimedNotifications = new Map<string, number>();
 
     constructor() {
         // Release a reader-width wrapper an earlier plugin version left behind.
@@ -249,11 +250,26 @@ export class BeaverInstance {
         }
     }
 
+    /**
+     * Claim a process-wide one-shot or rate-limited UI notification so multiple
+     * open Zotero windows do not surface the same prompt twice.
+     */
+    claimNotification(key: string, intervalMs = Infinity): boolean {
+        const now = Date.now();
+        const lastClaim = this.claimedNotifications.get(key);
+        if (lastClaim !== undefined && now - lastClaim < intervalMs) {
+            return false;
+        }
+        this.claimedNotifications.set(key, now);
+        return true;
+    }
+
     disposeInstance(): void {
         if (this.disposed) return;
         this.disposed = true;
         for (const win of this.windows.keys()) this.detachWindow(win);
         this.notifications.clear();
+        this.claimedNotifications.clear();
         restoreReaderSidebarWidthHandler();
     }
 }

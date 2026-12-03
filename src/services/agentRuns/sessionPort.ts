@@ -12,7 +12,7 @@
  * lifetime is bounded by its window's.
  */
 
-import type { AgentService, LiveJobWait, ParkOutcome } from '@beaver/agent-core/transport/agentService';
+import type { AgentRunTransport, LiveJobWait, ParkOutcome } from '@beaver/agent-core/types/threads';
 import type { AttachmentResolvedPayload } from '../attachmentResolved';
 import { emitAttachmentResolved } from './attachmentResolvedEvent';
 import { runEffect } from './runHost';
@@ -88,7 +88,7 @@ export interface SessionPort {
 
     // --- Development ---------------------------------------------------------
     /** The session's transport, for development endpoints that inspect or fault it. */
-    debugTransport(): AgentService;
+    debugTransport(): AgentRunTransport;
 }
 
 /** The owner of a session's library operations and sync pauses. */
@@ -122,13 +122,13 @@ export function createSessionPort(
         canLeaveReconnectingRun: () => canLeaveReconnectingRun(store.get, session),
         retryCommitInFlight: (logPrefix) => retryCommitInFlight(store.get, logPrefix),
         messageParksResume: () => messageParksResume(store.get),
-        isApprovalAnswerHeld: (actionId) => session.agentService.isApprovalAnswerHeld(actionId),
+        isApprovalAnswerHeld: (actionId) => session.agentService.isApprovalAnswerHeld?.(actionId) ?? false,
 
-        parkRun: (runId) => session.agentService.parkRun(runId),
-        leaveRun: (runId) => session.agentService.leaveRun(runId),
+        parkRun: (runId) => session.agentService.parkRun?.(runId) ?? Promise.resolve('unavailable'),
+        leaveRun: (runId) => session.agentService.leaveRun?.(runId) ?? false,
         cancel: () => session.agentService.cancel(),
         requestJobResume: () => requestJobResume(session),
-        onJobWait: (listener) => session.agentService.onJobWait(listener),
+        onJobWait: (listener) => session.agentService.onJobWait?.(listener) ?? (() => {}),
         reconcileThread: (isCurrent) => reconcileThread(session, store.get, store.set, isCurrent),
         clearSettlingThreads: () => session.settlingThreads.clear(),
         withThreadWriter: (operation) =>

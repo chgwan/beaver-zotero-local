@@ -10,11 +10,11 @@
  */
 
 import { logger } from '@beaver/agent-core/platform/logger';
-import type { AgentService } from '@beaver/agent-core/transport/agentService';
+import type { AgentRunTransport } from '@beaver/agent-core/types/threads';
 import type { AttachmentResolvedPayload } from '../attachmentResolved';
 import { libraryRefForLibraryID } from '../../utils/libraryIdentity';
 
-export function emitAttachmentResolved(transport: AgentService, payload: AttachmentResolvedPayload): void {
+export function emitAttachmentResolved(transport: AgentRunTransport, payload: AttachmentResolvedPayload): void {
     if (!payload.threadId) return;
     if (!transport.isConnected()) {
         logger(

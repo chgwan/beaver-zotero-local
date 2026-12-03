@@ -59,7 +59,7 @@ beforeEach(() => {
     vi.useFakeTimers();
     (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
     const claims = new Set<string>();
-    (Zotero as any).Beaver = { ...Zotero.Beaver, background: { claimNotification: (key: string) => {
+    (Zotero as any).Beaver = { ...Zotero.Beaver, runtime: { claimNotification: (key: string) => {
         if (claims.has(key)) return false;
         claims.add(key);
         return true;

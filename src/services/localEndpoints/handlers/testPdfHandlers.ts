@@ -8,20 +8,6 @@
 
 import { isExtractionError } from '@beaver/agent-core/extract/types';
 
-import {
-    buildColumnOverlayFromDebugPage,
-    buildItemOverlayFromDebugPage,
-    buildLineOverlayFromDebugPage,
-    buildSentenceOverlayFromDebugPage,
-    buildMarginsOverlayFromAnalysis,
-} from '../../../beaver-extract/debug/overlayBuilders';
-import type { OverlayResult } from '../../../beaver-extract/debug/overlayBuilders';
-import { drawBBoxOverlayPNG } from '../canvasOverlay';
-import type {
-    BoundingBox,
-} from '../../../beaver-extract';
-import { projectAnalyzeLayout } from '../../../beaver-extract/debug/analyzeLayoutProjection';
-import { projectTracePage } from '../../../beaver-extract/debug/traceProjection';
 import { UNRESOLVED_LIBRARY_ID } from '../../../utils/libraryIdentity';
 
 
@@ -159,10 +145,7 @@ async function runPdfExtractorCall<T>(
  *   { library_id, zotero_key }     // read attachment bytes
  *   { raw_bytes_base64 }            // bypass attachment-type check
  *
- * @deprecated Prefer `npm run beaver-extract -- info <pdf>`. The CLI runs
- *   the same extraction code in Node and avoids the Zotero round-trip.
- *   This endpoint is kept for live tests that exercise Zotero attachment
- *   resolution.
+ * @note Kept for live tests that exercise Zotero attachment resolution.
  */
 export async function handleTestPdfPageCountHttpRequest(request: any) {
     const { BeaverExtractor } = await import(
@@ -240,8 +223,6 @@ export async function handleTestPdfPageCountHttpRequest(request: any) {
  * Dev-only PDF metadata endpoint. Routes through `BeaverExtractor`, which
  * delegates to the MuPDF worker. Returns page count, page labels, and
  * cheap info-dict fields (title, author, format, etc.).
- *
- * @deprecated Prefer `npm run beaver-extract -- info <pdf>`.
  */
 export async function handleTestPdfPageLabelsHttpRequest(request: any) {
     const { BeaverExtractor } = await import(
@@ -276,9 +257,6 @@ export async function handleTestPdfPageLabelsHttpRequest(request: any) {
  * `{ ok, pages }` response shape is preserved for live-test parity.
  * Image bytes are base64-encoded for JSON transport; live tests decode
  * for parity.
- *
- * @deprecated Prefer `npm run beaver-extract -- render <pdf> --pages 0 --out <dir>`.
- *   The CLI writes PNGs to disk and avoids the base64 round-trip.
  */
 export async function handleTestPdfRenderPagesHttpRequest(request: any) {
     const { BeaverExtractor } = await import(
@@ -329,8 +307,6 @@ export async function handleTestPdfRenderPagesHttpRequest(request: any) {
  * Dev-only fused render-pages endpoint exercising
  * `BeaverExtractor.renderPages`. Returns metadata alongside rendered pages
  * so live tests can verify the fused-op shape end-to-end.
- *
- * @deprecated Prefer `npm run beaver-extract -- render <pdf> --pages <list> --out <dir> --json`.
  */
 export async function handleTestPdfRenderPagesWithMetaHttpRequest(request: any) {
     const { BeaverExtractor } = await import(
@@ -394,8 +370,6 @@ export async function handleTestPdfRenderPagesWithMetaHttpRequest(request: any) 
  * validates `pageIndex` and emits PAGE_OUT_OF_RANGE). Bypasses
  * `extract({ mode: "structured" })` so the test exercises the raw
  * detailed page, not the sentence mapper.
- *
- * @deprecated Prefer `npm run beaver-extract -- raw-detailed <pdf> --page <n> --json`.
  */
 export async function handleTestPdfExtractRawDetailedHttpRequest(request: any) {
 
@@ -443,9 +417,6 @@ export async function handleTestPdfExtractRawDetailedHttpRequest(request: any) {
  * `settings.pages` array into the worker-side `pageIndices` arg so existing
  * live-test bodies (which still pass `{ settings: { pages: [...] } }`) keep
  * working.
- *
- * @deprecated Prefer `npm run beaver-extract -- extract <pdf> --pages <list> --json`.
- *   The CLI defaults to `--mode structured`, matching production extraction.
  */
 export async function handleTestPdfExtractHttpRequest(request: any) {
     const { BeaverExtractor } = await import('../../../beaver-extract');
@@ -469,8 +440,6 @@ export async function handleTestPdfExtractHttpRequest(request: any) {
  * translated into the worker-side `pageIndices` arg for parity with the
  * existing extract endpoints. Engine attribution is on `result.metadata.engine`
  * — no separate wrapper-level field, so consumers have one source of truth.
- *
- * @deprecated Prefer `npm run beaver-extract -- extract <pdf> --mode markdown --pages <list> --json`.
  */
 export async function handleTestPdfExtractParagraphHttpRequest(request: any) {
     const { BeaverExtractor } = await import('../../../beaver-extract');
@@ -535,8 +504,6 @@ export async function handleTestPdfSearchScoredHttpRequest(request: any) {
  * Routes through the full-document structured trace op and projects the
  * requested page from its debug payload. This keeps sentence bboxes aligned
  * with production structured extraction.
- *
- * @deprecated Prefer `npm run beaver-extract -- trace <pdf> --page <n> --json`.
  *
  * Request body:
  *   { library_id, zotero_key | raw_bytes_base64,
@@ -612,499 +579,4 @@ export async function handleTestPdfSentenceBBoxesHttpRequest(request: any) {
             };
         },
     );
-}
-
-/**
- * Dev-only render-with-overlay endpoint.
- *
- * Renders one page via MuPDF and paints column/line/paragraph/sentence
- * bboxes on top, returning a base64 PNG. Lets headless agents iterate on
- * extraction code: edit → wait for plugin reload → POST → inspect image.
- *
- * @deprecated Prefer `npm run beaver-extract -- overlay <pdf> --page <n> --level <level> --out <png>`.
- *   The CLI writes the PNG directly to disk (no base64 round-trip) and
- *   composites via sharp instead of OffscreenCanvas. The shared
- *   `debug/overlayBuilders.ts` rect builders are byte-identical between
- *   the two surfaces.
- *
- * Request body:
- *   { library_id, zotero_key | raw_bytes_base64,
- *     page_index: number,
- *     level: "columns" | "lines" | "items" | "sentences" | "margins",
- *     dpi?: number,                       // default 144
- *     language?: string,                  // sentences only; falls back to item lang
- *     analysis_page_window?: number,      // ±N pages around page_index for
- *                                         // cross-page repeat / page-number
- *                                         // detection and document-wide
- *                                         // style profiling. 0 (default) =
- *                                         // target page only, no neighbors.
- *                                         // Pass Infinity for the whole
- *                                         // document.
- *     settings?: ExtractionSettings }     // margins level only — forwarded
- *                                         // to `analyzeLayout` so the
- *                                         // overlay can be drawn against
- *                                         // the same custom margins /
- *                                         // marginZone / repeatThreshold
- *                                         // used for the matching extract
- *                                         // call.
- *
- * Level dispatch notes:
- *   - `sentences`, `columns`, `lines`, `items`, `paragraphs` route through
- *     the full-document structured trace op and project the requested page
- *     into rects via the pure debug-page overlay builders.
- *   - `margins` routes through `BeaverExtractor.analyzeLayout` (which runs
- *     the same shared analysis prefix structured extract runs) and
- *     surfaces `marginAnalysis` / `marginRemoval` for the requested
- *     page. Accepts an optional `settings` field so the overlay can be
- *     drawn against the same custom margins / repeatThreshold
- *     used for the matching extract call.
- *
- * Response: `{ ok: true, image_base64, width, height, page_width,
- *   page_height, group_count, stats, rects }`. `rects` carries the
- *   underlying bbox data so callers can also debug numerically.
- */
-export async function handleTestPdfRenderOverlayHttpRequest(request: any) {
-    const {
-        getMuPDFWorkerClient,
-        BeaverExtractor,
-        ExtractionErrorCode,
-    } = await import('../../../beaver-extract');
-
-    const loaded = await loadPdfBytesForTestEndpoint(request);
-    if (!loaded.ok) return loaded;
-    const { pdfData } = loaded;
-
-    const pageIndex = Number(request?.page_index);
-    if (!Number.isInteger(pageIndex) || pageIndex < 0) {
-        return {
-            ok: false,
-            error: { name: 'Error', message: 'page_index (non-negative integer) is required' },
-        };
-    }
-    const level = String(request?.level ?? '');
-    if (
-        level !== 'columns' &&
-        level !== 'lines' &&
-        level !== 'items' &&
-        level !== 'sentences' &&
-        level !== 'margins'
-    ) {
-        return {
-            ok: false,
-            error: {
-                name: 'Error',
-                message:
-                    'level must be one of: columns | lines | items | sentences | margins',
-            },
-        };
-    }
-    const dpi = typeof request?.dpi === 'number' && request.dpi > 0 ? request.dpi : 144;
-
-    const client = getMuPDFWorkerClient();
-
-    // Best-effort item-language lookup feeds sentencex; the worker falls
-    // back to the regex splitter on init failure, so language resolution
-    // never throws.
-    let language: string | undefined =
-        typeof request?.language === 'string' ? request.language : undefined;
-    if (!language && request?.library_id != null && request?.zotero_key != null) {
-        try {
-            const { getItemLanguage } = await import('../../../utils/zoteroUtils');
-            const raw = await getItemLanguage(request.library_id, request.zotero_key);
-            if (raw) language = raw;
-        } catch {
-            // Best effort.
-        }
-    }
-    const analysisWindow =
-        request?.analysis_page_window != null
-            ? Number(request.analysis_page_window)
-            : undefined;
-
-    let overlay: OverlayResult;
-    try {
-        if (level === 'margins') {
-            // Margins level routes through the production-parity
-            // `analyzeLayout` op — same shared analysis prefix
-            // structured extract uses (page count, page labels,
-            // optional OCR check, JSON walk over the analysis
-            // window, `buildPageAnalysisContext`). What the overlay
-            // paints matches what `extract({ mode: "structured" })`
-            // would see for the same `page_index` /
-            // `analysis_window` / `settings`.
-            //
-            // Forward `request.settings` so debugging an
-            // extraction call with custom margins / marginZone /
-            // repeatThreshold sees the overlay drawn against those
-            // same values (the builder reads `result.metadata.settings`
-            // for zone rects and per-line classification).
-            const settings =
-                request?.settings && typeof request.settings === 'object'
-                    ? request.settings
-                    : undefined;
-            const out = await new BeaverExtractor().analyzeLayout(pdfData, {
-                pageIndices: [pageIndex],
-                analysisWindow,
-                settings,
-            });
-            overlay = buildMarginsOverlayFromAnalysis(out, pageIndex);
-        } else {
-            // sentences / columns / lines / items: one worker
-            // round-trip via the production structured-mode extract.
-            // Same op production uses — what we paint here matches
-            // what `extract({ mode: "structured" })` produces for
-            // the same page byte-for-byte.
-            const traceOut = await client.structuredExtractWithDebug(pdfData, {
-                capturePages: [pageIndex],
-                debugMode: 'full',
-                structured: {
-                    splitterConfig: language
-                        ? { type: 'sentencex', language }
-                        : undefined,
-                },
-                analysisWindow,
-            });
-            const page = traceOut.debug.pages?.[String(pageIndex)];
-            if (!page) throw new Error(`page ${pageIndex} missing from trace`);
-            switch (level) {
-                case 'sentences':
-                    overlay = buildSentenceOverlayFromDebugPage(page);
-                    break;
-                case 'columns':
-                    overlay = buildColumnOverlayFromDebugPage(page);
-                    break;
-                case 'lines':
-                    overlay = buildLineOverlayFromDebugPage(page);
-                    break;
-                case 'items':
-                    overlay = buildItemOverlayFromDebugPage(page);
-                    break;
-                default:
-                    throw new Error(`Unhandled overlay level: ${level}`);
-            }
-        }
-    } catch (e) {
-        if (e instanceof Error && /^page \d+ missing from trace$/.test(e.message)) {
-            return {
-                ok: false,
-                error: { name: 'Error', message: e.message },
-            };
-        }
-        if (e instanceof RangeError) {
-            return {
-                ok: false,
-                error: { name: 'Error', message: e.message },
-            };
-        }
-        if (isExtractionError(e)) {
-            // Wire-compat: pre-migration the analysis-window resolver
-            // threw RangeError for invalid pageIndex (mapped to
-            // `name:'Error'`). The worker path now produces
-            // ExtractionError(PAGE_OUT_OF_RANGE) for the same case —
-            // surface the legacy wire shape.
-            if (e.code === ExtractionErrorCode.PAGE_OUT_OF_RANGE) {
-                return {
-                    ok: false,
-                    error: { name: 'Error', message: e.message },
-                };
-            }
-            return {
-                ok: false,
-                error: {
-                    name: 'ExtractionError',
-                    code: e.code,
-                    message: e.message,
-                },
-            };
-        }
-        throw e;
-    }
-
-    const renderOut = await client.renderPages(pdfData, {
-        pageIndices: [pageIndex],
-        options: { dpi, format: 'png' },
-    });
-    const rendered = renderOut.pages[0];
-
-    const overlayed = await drawBBoxOverlayPNG(
-        rendered.data,
-        rendered.width,
-        rendered.height,
-        overlay.pageWidth,
-        overlay.pageHeight,
-        overlay.rects,
-    );
-
-    return {
-        ok: true,
-        level: overlay.level,
-        page_index: overlay.pageIndex,
-        page_width: overlay.pageWidth,
-        page_height: overlay.pageHeight,
-        image_width: rendered.width,
-        image_height: rendered.height,
-        dpi: rendered.dpi,
-        group_count: overlay.groupCount,
-        stats: overlay.stats,
-        // Echo the bbox data so a caller debugging numerically doesn't
-        // need a second request.
-        rects: overlay.rects,
-        image_base64: uint8ToBase64ForTest(overlayed),
-        image_byte_length: overlayed.byteLength,
-    };
-}
-
-/**
- * Dev-only extract-trace endpoint — trace variant of structured extraction.
- *
- * Same request body as `pdf-sentence-bboxes` plus top-level `settings`
- * and `mode`. An agent can swap the URL between the two endpoints
- * without restructuring the body.
- *
- * Request body:
- *   { library_id, zotero_key | raw_bytes_base64,
- *     page_index: number,
- *     settings?: ExtractionSettings,     // top-level (matches analyze-layout / render-overlay).
- *                                        // Honored: margins, marginZone, repeatThreshold,
- *                                        // detectPageSequences, graphicsLayerMode. Ignored:
- *                                        // checkTextLayer, minTextPerPage (those gate the
- *                                        // document at extract() entry, before any single-page
- *                                        // trace runs — silently ignored here, not an error).
- *     options?: {
- *       splitter?: SentenceSplitterConfig,   // serializable config:
- *                                            //   { type: "sentencex", language? } | { type: "simple" }
- *                                            // Default: sentencex with `options.language`.
- *       language?: string,                   // seeds sentencex when `splitter` is omitted.
- *                                            // Falls back to the Zotero item's language when
- *                                            // both are absent. Ignored when an explicit
- *                                            // `splitter` is given.
- *       analysisWindow?: number,             // ±N pages around page_index for cross-page
- *                                            // smart removal. 0 (default) = target page only.
- *                                            // Pass Infinity for the whole document.
- *       paragraphSettings?: ParagraphDetectionSettings,
- *     },
- *     include_chars?: boolean,           // include per-char quads on raw_lines
- *     mode?: "full" | "triage" }         // "full" (default) returns raw_lines, columns,
- *                                        //   items, sentences, etc. in full detail.
- *                                        // "triage" omits text bodies / chars / topStyles
- *                                        //   and keeps only triage facts (counts, candidates,
- *                                        //   finalKept=false lines, lines_dropped_by_columns,
- *                                        //   degradation.notes). Typical 10–50× smaller payload.
- *
- * Response shape (selected fields):
- *   { ok: true, page_index, page_width, page_height,
- *     raw_lines: [{ id, text, bbox, font, marginPosition, marginFilter,
- *                   role, finalParagraphId, chars? }],
- *     smart_removal: { analysisRange, candidates },
- *     style_profile: { primaryBodyStyle, bodyStyles, topStyles },
- *     columns: [{ idx, rect, lineIds }],
- *     lines_dropped_by_columns: [...],
- *     paragraphs: [{ id, type, columnIdx, lineIds, text, bbox, role }], // legacy key for items
- *     sentences: [{ idx, text, parentId, bboxes, degraded }],
- *     sentence_stats }
- *
- * Triage mode echoes `mode: "triage"` on the response (replacing the legacy
- * `mode: "summary"` shape).
- */
-export async function handleTestPdfExtractTraceHttpRequest(request: any) {
-    const { getMuPDFWorkerClient } = await import('../../../beaver-extract');
-
-    const loaded = await loadPdfBytesForTestEndpoint(request);
-    if (!loaded.ok) return loaded;
-    const { pdfData } = loaded;
-
-    const pageIndex = Number(request?.page_index ?? request?.page);
-    if (!Number.isInteger(pageIndex) || pageIndex < 0) {
-        return {
-            ok: false,
-            error: { name: 'Error', message: 'page_index (non-negative integer) is required' },
-        };
-    }
-
-    const mode = request?.mode === 'full' ? 'full' : 'triage';
-    const opts = (request?.options ?? {}) as {
-        splitter?: { type: 'sentencex'; language?: string } | { type: 'simple' };
-        language?: string;
-        analysisWindow?: number;
-        paragraphSettings?: unknown;
-    };
-    const splitterConfig = opts.splitter ?? {
-        type: 'sentencex' as const,
-        language: typeof opts.language === 'string' ? opts.language : undefined,
-    };
-    const settings = request?.settings && typeof request.settings === 'object'
-        ? request.settings
-        : undefined;
-
-    try {
-        const out = await getMuPDFWorkerClient().structuredExtractWithDebug(
-            pdfData,
-            {
-                capturePages: [pageIndex],
-                debugMode: mode,
-                structured: { splitterConfig },
-                analysisWindow: opts.analysisWindow != null ? Number(opts.analysisWindow) : undefined,
-                paragraphSettings: opts.paragraphSettings as never,
-                settings: settings as never,
-            },
-        );
-        return {
-            ok: true,
-            ...projectTracePage(out.result, out.debug, pageIndex, mode),
-        };
-    } catch (e) {
-        if (isExtractionError(e)) {
-            return {
-                ok: false,
-                error: {
-                    name: 'ExtractionError',
-                    code: e.code,
-                    message: e.message,
-                },
-            };
-        }
-        if (e instanceof Error && /^trace: page \d+ missing from debug projection$/.test(e.message)) {
-            return {
-                ok: false,
-                error: { name: 'Error', message: e.message },
-            };
-        }
-        throw e;
-    }
-}
-
-/**
- * Dev-only document-wide style + margin analysis endpoint.
- *
- * Routes through `BeaverExtractor.analyzeLayout` which runs the EXACT
- * shared analysis prefix `extract({ mode: "structured" })` runs (page
- * count, page labels, optional OCR check, JSON walk over the analysis
- * window, `buildPageAnalysisContext`). Output is byte-identical to the
- * analysis context production extract uses for the same `settings` /
- * `page_indices` / `analysis_window`.
- *
- * @deprecated Prefer `npm run beaver-extract -- analyze-layout <pdf> --pages <list> --json`.
- *   Wire shape comes from the shared `debug/analyzeLayoutProjection.ts`,
- *   so this endpoint and the CLI emit the exact same JSON.
- *
- * Use this to inspect prod-side margin candidates, removal decisions,
- * and font/style profile without paying for per-page extraction. Same
- * input contract as `extract`'s wire format — `page_range` uses
- * `start_index` / `end_index` / `max_pages`. For triage parity with the
- * old smart-removal-summary endpoint, pass
- * `settings.checkTextLayer: false` plus the desired
- * `settings.repeatThreshold` / `settings.detectPageSequences` and read
- * `result.analysis.marginRemoval`.
- *
- * Request body:
- *   { library_id, zotero_key | raw_bytes_base64,
- *     page_indices?: number[],                      // OR
- *     page_range?: { start_index, end_index?, max_pages? },
- *     analysis_window?: number,                     // ±N pages around each
- *                                                   // target. 0 (default) =
- *                                                   // target pages only,
- *                                                   // no neighbors. Pass
- *                                                   // Infinity for the whole
- *                                                   // document. Mirrors
- *                                                   // `extract`'s argument.
- *     settings?: ExtractionSettings }               // margins, marginZone, etc.
- *
- * Response — Map/Set fields are flattened to plain JSON:
- *   { ok: true,
- *     page_count: number,
- *     analysis_page_indices: number[],
- *     pages: RawPageData[],
- *     page_labels?: { [pageIndex]: string },
- *     analysis: {
- *       style_profile: { primaryBodyStyle, bodyStyles, styleCounts },
- *       margin_analysis: { elements, counts },
- *       margin_removal: { candidates, removalsByPage, textsToRemove }
- *     },
- *     metadata: { extractedAt, version, settings, timings } }
- */
-export async function handleTestPdfAnalyzeLayoutHttpRequest(request: any) {
-    const { BeaverExtractor, ExtractionErrorCode } = await import(
-        '../../../beaver-extract'
-    );
-
-    const loaded = await loadPdfBytesForTestEndpoint(request);
-    if (!loaded.ok) return loaded;
-    const { pdfData } = loaded;
-
-    const pageIndices: number[] | undefined = Array.isArray(request?.page_indices)
-        ? (request.page_indices as unknown[]).map((n) => Number(n))
-        : undefined;
-
-    let pageRange:
-        | { startIndex: number; endIndex?: number; maxPages?: number }
-        | undefined;
-    if (request?.page_range && typeof request.page_range === 'object') {
-        const r = request.page_range;
-        // Pass `Number(...)` straight through — `resolvePageRangeOrThrow` is
-        // strict and rejects NaN / negative / out-of-range with a structured
-        // ExtractionError. Coercing to 0 here would silently re-route an
-        // agent's typo to page 0.
-        pageRange = {
-            startIndex: Number(r.start_index ?? r.startIndex),
-        };
-        if (r.end_index != null || r.endIndex != null) {
-            pageRange.endIndex = Number(r.end_index ?? r.endIndex);
-        }
-        if (r.max_pages != null || r.maxPages != null) {
-            pageRange.maxPages = Number(r.max_pages ?? r.maxPages);
-        }
-    }
-
-    const analysisWindow =
-        request?.analysis_window != null
-            ? Number(request.analysis_window)
-            : undefined;
-    const settings =
-        request?.settings && typeof request.settings === 'object'
-            ? request.settings
-            : undefined;
-
-    try {
-        const result = await new BeaverExtractor().analyzeLayout(pdfData, {
-            settings,
-            pageIndices,
-            pageRange,
-            analysisWindow,
-        });
-
-        // Flatten Map/Set fields — `JSON.stringify` would otherwise serialize
-        // them as `{}`. The CLI `analyze-layout` command consumes the same
-        // projection so wire shape stays in lockstep across both surfaces.
-        return { ok: true, ...projectAnalyzeLayout(result) };
-    } catch (e: any) {
-        if (isExtractionError(e)) {
-            if (e.code === ExtractionErrorCode.PAGE_OUT_OF_RANGE) {
-                return { ok: false, error: { name: 'Error', message: e.message } };
-            }
-            // Same payload shape `runPdfExtractorCall` writes (lines
-            // 130-134). The rehydrated client-side `ExtractionError` carries
-            // OCR data on `e.details` (types.ts), which the wire layer
-            // surfaces as `ocrAnalysis` for self-documenting JSON.
-            return {
-                ok: false,
-                error: {
-                    name: 'ExtractionError',
-                    code: e.code,
-                    message: e.message,
-                    payload: {
-                        ocrAnalysis: e.details,
-                        pageLabels: e.pageLabels,
-                        pageCount: e.pageCount,
-                    },
-                },
-            };
-        }
-        return {
-            ok: false,
-            error: {
-                name: e?.name ?? 'Error',
-                message: e?.message ?? String(e),
-            },
-        };
-    }
 }

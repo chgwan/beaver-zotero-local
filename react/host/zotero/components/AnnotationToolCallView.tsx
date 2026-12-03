@@ -13,7 +13,7 @@ import {
     undoAgentActionAtom,
     withoutActionsAppliedElsewhereAtom,
 } from '../../../agents/agentActions';
-import { AckActionLink } from '@beaver/agent-core/transport/clients/agentActionsService';
+import type { AckActionLink } from '@beaver/agent-core/types/agentActions/base';
 import { AnnotationResultData } from '@beaver/agent-core/types/agentActions/annotations';
 import { applyAnnotation, deleteAnnotationFromReader } from '../../../utils/annotationActions';
 import { getCurrentPage, getCurrentReaderAndWaitForView, navigateToAnnotation, navigateToPage } from '../../../utils/readerUtils';

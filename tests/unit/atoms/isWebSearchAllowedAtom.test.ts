@@ -69,26 +69,16 @@ describe('isWebSearchAllowedAtom', () => {
         });
     });
 
-    it('follows Plus Tools / Beaver-credits state in cloud mode', () => {
-        const store = createStore();
-        expect(store.get(isWebSearchAllowedAtom)).toBe(true);
-
-        store.set(requestPlusToolsAtom, false);
-        // No model selected yet defaults to "using Beaver credits".
-        expect(store.get(isWebSearchAllowedAtom)).toBe(true);
-
-        store.set(selectedModelAtom, { access_mode: 'byok', allow_app_key: false } as any);
-        expect(store.get(isWebSearchAllowedAtom)).toBe(false);
-
-        store.set(requestPlusToolsAtom, true);
-        expect(store.get(isWebSearchAllowedAtom)).toBe(true);
-    });
-
-    it('ignores the local web search preference in cloud mode', () => {
+    it('ignores requestPlusTools and obeys localWebSearch even when localMode flag is absent', () => {
+        Zotero.Beaver = undefined as any;
         prefs.set('localWebSearch', false);
         const store = createStore();
-        store.set(selectedModelAtom, compatible);
+        store.set(selectedModelAtom, anthropic);
         store.set(requestPlusToolsAtom, true);
+        expect(store.get(isWebSearchAllowedAtom)).toBe(false);
+
+        prefs.set('localWebSearch', true);
+        store.set(preferencesRevisionAtom, 1);
         expect(store.get(isWebSearchAllowedAtom)).toBe(true);
     });
 });

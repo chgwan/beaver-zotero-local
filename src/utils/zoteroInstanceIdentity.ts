@@ -1,4 +1,4 @@
-import type { ZoteroInstanceRef } from "@beaver/agent-core/transport/threadService";
+import type { ZoteroInstanceRef } from "@beaver/agent-core/types/threads";
 
 /**
  * Identifies a specific Zotero install for a Beaver user. `localUserKey` is always

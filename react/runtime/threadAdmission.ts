@@ -4,8 +4,8 @@
  */
 
 import { atom } from "jotai";
-import { getCredentialGeneration } from "@beaver/agent-core/transport/credentials";
 import { isLocalMode } from "../atoms/localMode";
+import { getCredentialGeneration } from "../utils/credentialGeneration";
 import { currentThreadIdAtom } from "@beaver/agent-core/run-state/atoms";
 import {
     REATTACH_RESOLUTION_WINDOW_MS,

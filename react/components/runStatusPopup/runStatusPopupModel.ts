@@ -80,18 +80,6 @@ export interface ApprovalCard extends RunStatusCardBase {
     reconnectingLine?: string | null;
 }
 
-export interface CreditCard extends RunStatusCardBase {
-    kind: 'credit';
-    title: string;
-    message: string;
-    approveLabel: string;
-    declineLabel: string;
-    onDecide: (approved: boolean) => void;
-    decideDisabled: boolean;
-    /** What the card says while the run's connection is being recovered, or null. */
-    reconnectingLine?: string | null;
-}
-
 export interface BatchCard extends RunStatusCardBase {
     kind: 'batch';
     /** The request itself; the card draws the shared approval UI for it. */
@@ -131,7 +119,6 @@ export interface CompletedCard extends RunStatusCardBase {
 export type RunStatusPopupCard =
     | RunningCard
     | ApprovalCard
-    | CreditCard
     | BatchCard
     | QuestionCard
     | CompletedCard;

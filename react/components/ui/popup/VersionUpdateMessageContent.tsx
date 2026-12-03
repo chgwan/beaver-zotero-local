@@ -3,12 +3,9 @@ import { useAtomValue, useSetAtom } from 'jotai';
 import { plusToolsAccessAtom } from '../../../atoms/chatAccess';
 import { openQuickPromptAtom } from '../../../atoms/quickPrompt';
 import { actionsAtom } from '../../../atoms/actions';
-import { featureCreditEntriesAtom, featureTaskUnavailableAtom } from '../../../atoms/featureCredits';
-import { useStartFeatureTaskInNewChat } from '../../../hooks/useStartFeatureTaskInNewChat';
 import { requestPlusToolsAtom } from '../../../atoms/ui';
 import { useActionRunner } from '../../../hooks/useActionRunner';
 import { useSurfaceWindow } from '../../../runtime/SurfaceWindowContext';
-import { openPreferencesWindow } from '../../../ui/openPreferencesWindow';
 import { setPref } from '../../../../src/utils/prefs';
 import { resolveVersionUpdateAction } from '../../../utils/versionUpdateAction';
 import { TickIcon, CancelIcon } from '../../icons/icons';
@@ -152,18 +149,7 @@ const FloatingVersionCard: React.FC<{
     onDismiss: () => void;
 }> = ({ version, title, text, subtitle, features, footer, learnMoreUrl, learnMoreLabel, Showcase, alsoNew, primaryAction, onDismiss }) => {
     const access = useAtomValue(plusToolsAccessAtom);
-    const featureCreditEntries = useAtomValue(featureCreditEntriesAtom);
-    const featureTaskUnavailable = useAtomValue(featureTaskUnavailableAtom);
-    // Tasks the account can still earn and start now, as the task list shows
-    // them, with what each earns.
-    const earnableFeatureTasks = useMemo(
-        () => new Map((featureCreditEntries ?? [])
-            .filter(({ task, definition }) => !task.completed_at && !featureTaskUnavailable(definition))
-            .map(({ task }) => [task.key, task.credits] as const)),
-        [featureCreditEntries, featureTaskUnavailable],
-    );
-    const action = resolveVersionUpdateAction(primaryAction, access, earnableFeatureTasks);
-    const startFeatureTask = useStartFeatureTaskInNewChat();
+    const action = resolveVersionUpdateAction(primaryAction, access);
     const openQuickPrompt = useSetAtom(openQuickPromptAtom);
     const actions = useAtomValue(actionsAtom);
     const setRequestPlusTools = useSetAtom(requestPlusToolsAtom);
@@ -178,12 +164,6 @@ const FloatingVersionCard: React.FC<{
                 return;
             case 'quick-prompt':
                 void openQuickPrompt();
-                return;
-            case 'get-credits':
-                openPreferencesWindow('billing');
-                return;
-            case 'feature-task':
-                void startFeatureTask(action.key);
                 return;
             case 'stage-action': {
                 if (action.enablePlusTools) {

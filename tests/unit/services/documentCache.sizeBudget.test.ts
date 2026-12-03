@@ -143,7 +143,6 @@ describe('DocumentCache size budget', () => {
         expect(files.has(protectedPath)).toBe(true);
         expect(files.has(nativePath)).toBe(false);
         await cache.clearAll();
-        await db.resetLocalProcessingState();
         await db.initDatabase('0.99.0');
         expect((await db.getDocumentCachePayload(1, 'OCR00001', 'structured'))?.extractionSource).toBe('ocr');
         expect(await db.getDocumentCacheMetadataByKey(1, 'OCR00001')).not.toBeNull();
@@ -201,22 +200,6 @@ describe('DocumentCache size budget', () => {
                  ) VALUES ${payloadRows.join(',')}`,
             );
         }
-    }
-
-    /** Insert one background_jobs row for `key`. */
-    async function enqueueUpsertJob(
-        key: string,
-        availableAt = Date.now(),
-        jobType = 'fulltext_upsert',
-    ): Promise<void> {
-        await conn.queryAsync(
-            `INSERT INTO background_jobs (
-                job_type, library_id, item_id, zotero_key, content_kind,
-                payload_kind, dedupe_key, priority, payload_json,
-                enqueued_at, available_at
-             ) VALUES (?, 1, 1, ?, 'pdf', 'structured', '', 100, NULL, ?, ?)`,
-            [jobType, key, Date.now(), availableAt],
-        );
     }
 
     async function remainingKeys(): Promise<string[]> {
@@ -364,39 +347,6 @@ describe('DocumentCache size budget', () => {
         expect(files.has(keptPath)).toBe(true);
     });
 
-    it('retains a payload a queued fulltext_upsert job is about to read', async () => {
-        await seedPayload({ key: 'AAAA1111', sizeBytes: 600, lastAccessedAt: '2024-01-01 00:00:01' });
-        await seedPayload({ key: 'BBBB2222', sizeBytes: 600, lastAccessedAt: '2024-01-01 00:00:02' });
-        await enqueueUpsertJob('AAAA1111');
-
-        await cache.enforceSizeBudget();
-
-        // The oldest payload owes the index an upload, so the next one goes.
-        expect(await remainingKeys()).toEqual(['AAAA1111']);
-    });
-
-    it('retains a deferred or in-flight upsert job (available_at in the future)', async () => {
-        await seedPayload({ key: 'AAAA1111', sizeBytes: 600, lastAccessedAt: '2024-01-01 00:00:01' });
-        await seedPayload({ key: 'BBBB2222', sizeBytes: 600, lastAccessedAt: '2024-01-01 00:00:02' });
-        // Claiming a job only pushes available_at forward; the row stays.
-        await enqueueUpsertJob('AAAA1111', Date.now() + 600_000);
-
-        await cache.enforceSizeBudget();
-
-        expect(await remainingKeys()).toEqual(['AAAA1111']);
-    });
-
-    it('evicts a payload with no queued upsert job', async () => {
-        await seedPayload({ key: 'AAAA1111', sizeBytes: 600, lastAccessedAt: '2024-01-01 00:00:01' });
-        await seedPayload({ key: 'BBBB2222', sizeBytes: 600, lastAccessedAt: '2024-01-01 00:00:02' });
-        // An extract job for the same attachment does not read the payload.
-        await enqueueUpsertJob('AAAA1111', undefined, 'document_extract');
-
-        await cache.enforceSizeBudget();
-
-        expect(await remainingKeys()).toEqual(['BBBB2222']);
-    });
-
     it('skips a payload whose attachment holds an extraction lock', async () => {
         await seedPayload({ key: 'AAAA1111', sizeBytes: 600, lastAccessedAt: '2024-01-01 00:00:01' });
         await seedPayload({ key: 'BBBB2222', sizeBytes: 600, lastAccessedAt: '2024-01-01 00:00:02' });
@@ -462,39 +412,6 @@ describe('DocumentCache size budget', () => {
         expect(await db.getDocumentCachePayloadCount()).toBe(450);
     });
 
-    it('walks past retained rows that span a batch boundary', async () => {
-        // The oldest 510 payloads are pinned by queued upsert jobs, so the
-        // pass must advance beyond two batch reads to find evictable rows.
-        const keys = await seedManyPayloads(700, 1000);
-        for (const key of keys.slice(0, 510)) await enqueueUpsertJob(key);
-        prefs[BUDGET_PREF] = 600_000;
-
-        const result = await cache.enforceSizeBudget();
-
-        expect(result.evicted).toBe(160);
-        expect(await db.getDocumentCachePayloadTotalBytes()).toBe(540_000);
-        const remaining = new Set(await remainingKeys());
-        for (const key of keys.slice(0, 510)) expect(remaining.has(key)).toBe(true);
-    });
-
-    it('keeps walking batches until the target is met, with no row ceiling', async () => {
-        // The oldest 2500 payloads are pinned, so reaching the target requires
-        // walking six batches. Nothing schedules a continuation pass, so the
-        // walk must not give up early.
-        const keys = await seedManyPayloads(3000, 1000);
-        for (const key of keys.slice(0, 2500)) await enqueueUpsertJob(key);
-        prefs[BUDGET_PREF] = 2_800_000;
-
-        const result = await cache.enforceSizeBudget();
-
-        // 3,000,000 -> target 2,520,000 needs 480 evictions from the 500
-        // unpinned rows that sit past offset 2500.
-        expect(result.evicted).toBe(480);
-        expect(await db.getDocumentCachePayloadTotalBytes()).toBe(2_520_000);
-        const remaining = new Set(await remainingKeys());
-        for (const key of keys.slice(0, 2500)) expect(remaining.has(key)).toBe(true);
-    });
-
     it('drives a cache tens of thousands of payloads over budget down to target', async () => {
         // 21,000 x 1000 B = 21,000,000; budget 500,000 -> target 450,000 needs
         // 20,550 evictions. A pass that gave up after a fixed number of rows
@@ -534,29 +451,6 @@ describe('DocumentCache size budget', () => {
 
         // 1700 B against a 1000 B budget: the follow-up must evict down to 900.
         expect(await db.getDocumentCachePayloadTotalBytes()).toBeLessThanOrEqual(900);
-    });
-
-    it('evicts nothing when the retention lookup fails', async () => {
-        await seedPayload({ key: 'AAAA1111', sizeBytes: 600, lastAccessedAt: '2024-01-01 00:00:01' });
-        await seedPayload({ key: 'BBBB2222', sizeBytes: 600, lastAccessedAt: '2024-01-01 00:00:02' });
-        vi.spyOn(db, 'getPendingFulltextUpsertKeys')
-            .mockRejectedValue(new Error('queue read failed'));
-
-        const result = await cache.enforceSizeBudget();
-
-        expect(result).toEqual({ evicted: 0, bytesFreed: 0 });
-        expect(await db.getDocumentCachePayloadCount()).toBe(2);
-    });
-
-    it('stops cleanly when every candidate is retained', async () => {
-        const keys = await seedManyPayloads(600, 1000);
-        for (const key of keys) await enqueueUpsertJob(key);
-        prefs[BUDGET_PREF] = 300_000;
-
-        const result = await cache.enforceSizeBudget();
-
-        expect(result).toEqual({ evicted: 0, bytesFreed: 0 });
-        expect(await db.getDocumentCachePayloadCount()).toBe(600);
     });
 
     it('orders the eviction scan from an index instead of sorting the table', async () => {

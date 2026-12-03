@@ -19,15 +19,11 @@ import {
     extractCurrentPageContent
 } from '../../../utils/extractionVisualizer';
 import { getCurrentReaderAndWaitForView } from '../../../utils/readerUtils';
-import { semanticSearchService } from '../../../../src/services/semanticSearchService';
-import { BeaverDB } from '../../../../src/services/database';
-import { threadService } from '@beaver/agent-core/transport/threadService';
 import { libraryRefForLibraryID } from '../../../../src/utils/libraryIdentity';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { zoteroContextAtom } from '../../../atoms/zoteroContext';
 import { firstRunPreviewAtom } from '../../../atoms/firstRun';
 import { logger } from '@beaver/agent-core/platform/logger';
-import { clearDocumentCache } from '../../../../src/services/backgroundProcessing/resetLocalState';
 
 interface DevToolsMenuButtonProps {
     className?: string;
@@ -83,62 +79,6 @@ const DevToolsMenuButton: React.FC<DevToolsMenuButtonProps> = ({
             recentlyAddedTodayCount: ctx.recentlyAddedTodayCount,
         };
         logger('[Zotero Context]', data);
-    };
-
-    // Test semantic search
-    const handleTestSemanticSearch = async () => {
-        try {
-            const query = currentMessageContent;
-            if (!query || query.trim().length === 0) {
-                console.log('[Semantic Search Test] No query text provided');
-                return;
-            }
-
-            console.log('[Semantic Search Test] Testing with query:', query);
-            
-            // Get database instance from global addon
-            const db = Zotero.Beaver?.db as BeaverDB | null;
-            if (!db) {
-                console.error('[Semantic Search Test] Database not available');
-                return;
-            }
-
-            // Create search service instance
-            const searchService = new semanticSearchService(db, 512);
-            
-            // Run search
-            const results = await searchService.search(query, {
-                topK: 20,
-                minSimilarity: 0.3
-            });
-
-            console.log('[Semantic Search Test] Results:', results);
-            console.log(`[Semantic Search Test] Found ${results.length} results`);
-            
-            // Log top results with item details
-            const topResults = results.slice(0, 20);
-            const itemIds = topResults.map(r => r.itemId);
-            const items = await Zotero.Items.getAsync(itemIds);
-            const validItems = items.filter((item): item is Zotero.Item => item !== null);
-            
-            // Load itemData for title access
-            if (validItems.length > 0) {
-                await Zotero.Items.loadDataTypes(validItems, ["itemData"]);
-            }
-            
-            // Create a map for quick lookup
-            const itemMap = new Map(validItems.map(item => [item.id, item]));
-            
-            console.group('[Semantic Search Test] Top Results');
-            for (let i = 0; i < topResults.length; i++) {
-                const result = topResults[i];
-                const item = itemMap.get(result.itemId);
-                console.log(`${i + 1}. [${result.similarity.toFixed(3)}] ${item?.getField('title') || 'Unknown'}`);
-            }
-            console.groupEnd();
-        } catch (error) {
-            console.error('[Semantic Search Test] Failed:', error);
-        }
     };
 
     // Test PDF extraction on selected item
@@ -318,12 +258,20 @@ const DevToolsMenuButton: React.FC<DevToolsMenuButtonProps> = ({
         }
         console.log('[Find Threads by Item] attachments mode, libraryId:', libraryId, 'keys:', Array.from(keys));
         try {
-            const results = await threadService.findThreadsByItem(
-                { libraryId, libraryRef: libraryRefForLibraryID(libraryId) },
-                Array.from(keys),
-                'attachments'
-            );
-            console.log('[Find Threads by Item] attachments results:', results);
+            await Zotero.Beaver?.threads?.loadThreadsByItem?.({
+                key: 'devtools-attachments',
+                filter: {
+                    libraryId,
+                    libraryRef: libraryRefForLibraryID(libraryId) ?? undefined,
+                    itemKey: first.key,
+                    keys: Array.from(keys),
+                    itemType: first.itemType,
+                    label: first.getDisplayTitle(),
+                },
+                force: true,
+            });
+            const viewIds = Zotero.Beaver?.threads?.getSnapshot().views.get('devtools-attachments')?.ids ?? [];
+            console.log('[Find Threads by Item] attachments results:', viewIds);
         } catch (err) {
             console.error('[Find Threads by Item] attachments failed:', err);
         }
@@ -348,81 +296,38 @@ const DevToolsMenuButton: React.FC<DevToolsMenuButtonProps> = ({
         }
         console.log('[Find Threads by Item] citations mode, libraryId:', libraryId, 'keys:', Array.from(keys));
         try {
-            const results = await threadService.findThreadsByItem(
-                { libraryId, libraryRef: libraryRefForLibraryID(libraryId) },
-                Array.from(keys),
-                'citations'
-            );
-            console.log('[Find Threads by Item] citations results:', results);
+            await Zotero.Beaver?.threads?.loadThreadsByItem?.({
+                key: 'devtools-citations',
+                filter: {
+                    libraryId,
+                    libraryRef: libraryRefForLibraryID(libraryId) ?? undefined,
+                    itemKey: first.key,
+                    keys: Array.from(keys),
+                    itemType: first.itemType,
+                    label: first.getDisplayTitle(),
+                },
+                force: true,
+            });
+            const viewIds = Zotero.Beaver?.threads?.getSnapshot().views.get('devtools-citations')?.ids ?? [];
+            console.log('[Find Threads by Item] citations results:', viewIds);
         } catch (err) {
             console.error('[Find Threads by Item] citations failed:', err);
         }
     };
 
-    // Clear cached text and reset local progress while retaining remote cleanup state.
+    // Clear cached text while retaining protected OCR entries.
     const handleClearDocumentCache = async () => {
         setIsResettingCache(true);
         console.log("[Document Cache Reset] Starting...");
         try {
-            await clearDocumentCache(true);
-            console.log('[Document Cache Reset] Cache and local processing progress reset');
+            const cache = Zotero.Beaver?.documentCache;
+            if (!cache) throw new Error('Document cache unavailable');
+            await cache.runMaintenance(() => cache.clearAll().then(() => undefined));
+            console.log('[Document Cache Reset] Cache cleared');
         } catch (error) {
             console.error("[Document Cache Reset] Failed:", error);
         } finally {
             setIsResettingCache(false);
-        }
-    };
-
-    // Reset embedding index (clear all embedding tables)
-    const handleResetEmbeddingIndex = async () => {
-        console.log("[Embedding Reset] Starting embedding index reset...");
-        
-        try {
-            // Get database instance
-            const db = Zotero.Beaver?.db as BeaverDB | null;
-            if (!db) {
-                console.error("[Embedding Reset] Database not available");
-                return;
-            }
-
-            // Get library IDs from all three tables (there might be orphaned records)
-            const embeddingLibraryIds = await db.getEmbeddedLibraryIds();
-            
-            // Get total counts before deletion
-            const totalEmbeddings = await db.getEmbeddingCount();
-            const totalFailed = await db.getFailedEmbeddingCount();
-            
-            console.log(`[Embedding Reset] Found ${embeddingLibraryIds.length} libraries with embeddings`);
-            console.log(`[Embedding Reset] Total records: ${totalEmbeddings} embeddings, ${totalFailed} failed records`);
-
-            // Clear all records from each table (per library to track progress)
-            for (const libraryId of embeddingLibraryIds) {
-                const embeddingCount = await db.getEmbeddingCount(libraryId);
-                const failedCount = await db.getFailedEmbeddingCount(libraryId);
-
-                await db.deleteEmbeddingsByLibrary(libraryId);
-                await db.deleteFailedEmbeddingsByLibrary(libraryId);
-                await db.deleteEmbeddingIndexState(libraryId);
-
-                console.log(`[Embedding Reset] Cleared library ${libraryId}: ${embeddingCount} embeddings, ${failedCount} failed records`);
-            }
-
-            // Clean up any orphaned records in failed_embeddings and embedding_index_state
-            // by using raw SQL to delete all remaining records
-            const remainingFailed = await db.getFailedEmbeddingCount();
-            if (remainingFailed > 0) {
-                console.log(`[Embedding Reset] Cleaning up ${remainingFailed} orphaned failed_embeddings records...`);
-                await (db as any).conn.queryAsync('DELETE FROM failed_embeddings');
-            }
-            
-            await (db as any).conn.queryAsync('DELETE FROM embedding_index_state');
-
-            console.log("[Embedding Reset] ✓ Reset complete!");
-            console.log(`[Embedding Reset] Total cleared: ${totalEmbeddings} embeddings, ${totalFailed} failed records`);
-            console.log("[Embedding Reset] Plugin is now in fresh user state - restart required for re-indexing");
-            
-        } catch (error) {
-            console.error("[Embedding Reset] Reset failed:", error);
         }
     };
 
@@ -698,12 +603,6 @@ const DevToolsMenuButton: React.FC<DevToolsMenuButtonProps> = ({
             disabled: false,
         },
         {
-            label: "Test Semantic Search",
-            onClick: handleTestSemanticSearch,
-            icon: SearchIcon,
-            disabled: false,
-        },
-        {
             label: "Show 'Where to start' Page",
             onClick: handleShowWhereToStartPage,
             icon: SearchIcon,
@@ -764,16 +663,10 @@ const DevToolsMenuButton: React.FC<DevToolsMenuButtonProps> = ({
             disabled: false,
         },
         {
-            label: isResettingCache ? "Resetting Document Cache…" : "Reset Document Cache & Processing",
+            label: isResettingCache ? "Clearing Document Cache…" : "Clear Document Cache",
             onClick: handleClearDocumentCache,
             icon: PdfIcon,
             disabled: isResettingCache,
-        },
-        {
-            label: "Reset Embedding Index",
-            onClick: handleResetEmbeddingIndex,
-            icon: SearchIcon,
-            disabled: false,
         },
         {
             label: "Find Threads by Item (attachments)",

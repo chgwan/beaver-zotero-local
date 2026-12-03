@@ -20,7 +20,6 @@ import { logger } from '@beaver/agent-core/platform/logger';
 import { isLibraryTabAtom, isWebSearchAllowedAtom, isWebSearchEnabledAtom } from '../../atoms/ui';
 import { currentNoteItemAtom } from '../../atoms/zoteroContext';
 import { selectedModelAtom, isUsingBeaverCreditsAtom } from '../../atoms/models';
-import { localModeEnabledAtom } from '../../atoms/localMode';
 import { localWebSearchStatusAtom } from '../../atoms/localAgentConfig';
 import { webSearchToggleCopy } from './webSearchToggleCopy';
 import IconButton from '@beaver/agent-ui/primitives/IconButton';
@@ -32,9 +31,8 @@ import HighTokenUsageWarningBar from './HighTokenUsageWarningBar';
 import TablePlusToolsNotice from './TablePlusToolsNotice';
 import { tablePlusToolsNoticeAtom } from '../../atoms/chatAccess';
 import NextStepsPanel from '../pages/firstRun/NextStepsPanel';
-import RunContinueDisplay from '../agentRuns/RunContinueDisplay';
 import BackToSuggestions from '../pages/firstRun/BackToSuggestions';
-import { continuationOfferAtom, hasWhereToStartRunAtom, lastRunSummaryAtom, threadRunIdsAtom } from '@beaver/agent-core/run-state/atoms';
+import { hasWhereToStartRunAtom, lastRunSummaryAtom, threadRunIdsAtom } from '@beaver/agent-core/run-state/atoms';
 import { runningChatJobsAtom, stopChatJobsAtom } from '../../atoms/jobCalls';
 import { PromptOrigin, isRunFinished } from '@beaver/agent-core/agents/types';
 import { isThreadParkedAtom } from '../../../src/services/agentRuns/parkedRuns';
@@ -49,8 +47,7 @@ import { useAddSourcesMenu, AddSourcesMenuHandle } from '@beaver/agent-ui/compos
 import { useComposerPasteHandlers } from '../../hooks/useComposerPasteHandlers';
 import { useActionPopupResolver } from '../../hooks/useActionPopupResolver';
 import { useStopRun } from '../../hooks/useStopRun';
-import { sendComposedMessageAtom } from '../../atoms/actions';
-import { composerSendBlockAtom } from '../../atoms/featureCredits';
+import { sendComposedMessageAtom, actionRequirementBlockAtom } from '../../atoms/actions';
 import { dismissActiveEditNotePreview } from '../../host/zotero/editNotePreviewLifecycle';
 
 const HIGH_INPUT_TOKEN_WARNING_THRESHOLD = 100_000;
@@ -110,7 +107,7 @@ const InputArea: React.FC<InputAreaProps> = ({
     // Send is held, and its tooltip says what is missing, while a feature
     // task's setup card has a required step open or a /command pill's action
     // needs text after it that the message lacks.
-    const sendBlock = useAtomValue(composerSendBlockAtom);
+    const sendBlock = useAtomValue(actionRequirementBlockAtom);
     const store = useStore();
     const webSearchDescriptionId = useId();
     const requirementHintId = useId();
@@ -273,20 +270,6 @@ const InputArea: React.FC<InputAreaProps> = ({
             return next;
         });
     }, [setNextStepsDismissedRunIds, lastRunId]);
-    // An offer to carry on from a run that ended unfinished — cut off, or
-    // stopped waiting on a decision that never came. The backend composes it
-    // and stores it on the run; only the newest run can carry one.
-    // Continuing picks up a run on the server; local mode has none to continue.
-    const localMode = useAtomValue(localModeEnabledAtom);
-    const continuationOffer = useAtomValue(continuationOfferAtom);
-    const continuation = localMode ? null : continuationOffer;
-    // That run is still sending its terminal frames (citations, agent
-    // actions). Continuing opens a new connection, which closes the current
-    // one, so the button waits while the rest of the run lands.
-    const streamingDoneRunIds = useAtomValue(streamingDoneRunIdsAtom);
-    const isContinuationPostProcessing = continuation
-        ? streamingDoneRunIds.has(continuation.runId)
-        : false;
 
     // Guided next steps surface after a "Where should we start?" launcher run,
     // which carries the context NextStepsPanel needs. Not while that run waits
@@ -325,24 +308,22 @@ const InputArea: React.FC<InputAreaProps> = ({
     // One ordered list (not a suppression clause in each predicate) so a new
     // band takes a place here instead of stacking. Laid out lowest-priority
     // first so the winner sits nearest the composer.
-    const composerBand: 'high-token' | 'next-steps' | 'back-to-suggestions' | 'table-plus-tools' | 'continue' | 'approvals' | 'full-access' | 'thread-presence' | null =
+    const composerBand: 'high-token' | 'next-steps' | 'back-to-suggestions' | 'table-plus-tools' | 'approvals' | 'full-access' | 'thread-presence' | null =
         threadReadOnly || stoppingPreviousRun
             ? 'thread-presence'
             : hasPendingApprovals
                 ? 'approvals'
                 : fullAccessRunId
                     ? 'full-access'
-                    : continuation
-                        ? 'continue'
-                        : showTableNotice
-                            ? 'table-plus-tools'
-                            : canShowNextSteps
-                                ? 'next-steps'
-                                : canShowBackToSuggestions
-                                    ? 'back-to-suggestions'
-                                    : canShowHighTokenWarning
-                                        ? 'high-token'
-                                        : null;
+                    : showTableNotice
+                        ? 'table-plus-tools'
+                        : canShowNextSteps
+                            ? 'next-steps'
+                            : canShowBackToSuggestions
+                                ? 'back-to-suggestions'
+                                : canShowHighTokenWarning
+                                    ? 'high-token'
+                                    : null;
 
     const {
         isSlashMenuOpen,
@@ -574,7 +555,7 @@ const InputArea: React.FC<InputAreaProps> = ({
         if (isPending || message.length === 0) return;
         // Read from the store, not the render: the flush above may have just
         // published the text that satisfies the requirement.
-        if (store.get(composerSendBlockAtom)) return;
+        if (store.get(actionRequirementBlockAtom)) return;
         // If the message contains /command pills, resolve each back to its
         // action's prompt (and attach its items/collection) before sending.
         const pills = editorHandleRef.current?.getSlashCommands() ?? [];
@@ -686,7 +667,7 @@ const InputArea: React.FC<InputAreaProps> = ({
     }
 
     const webSearchCopy = webSearchToggleCopy({
-        localMode,
+        localMode: true,
         allowed: isWebSearchAllowed,
         enabled: isWebSearchEnabled,
         localReason: localWebSearchStatus.reason,
@@ -739,20 +720,6 @@ const InputArea: React.FC<InputAreaProps> = ({
             {/* The attached research table can only be read: filling and
                 editing it need Plus Tools. */}
             {composerBand === 'table-plus-tools' && <TablePlusToolsNotice placement="band" />}
-
-            {/* Offer to carry on from a run that ended unfinished. Above the
-                first-run bands: an answer that stopped short is the thread's
-                open question, and guidance for a finished one is not. */}
-            {composerBand === 'continue' && continuation && (
-                <RunContinueDisplay
-                    // Instructions typed for one offer must not carry over to
-                    // the next run's.
-                    key={continuation.runId}
-                    runId={continuation.runId}
-                    offer={continuation.offer}
-                    isPostProcessing={isContinuationPostProcessing}
-                />
-            )}
 
             {/* The standing grant, while it is in force. Nothing else reports
                 it: with full access no card is raised, so without this bar the
@@ -896,7 +863,7 @@ const InputArea: React.FC<InputAreaProps> = ({
                         key={String(isWebSearchAllowed)}
                         content={webSearchTooltipContent}
                         padding={false}
-                        width={localMode || !isWebSearchAllowed ? '250px' : isWebSearchEnabled ? '220px' : '190px'}
+                        width="250px"
                         customContent={
                             <div className="px-2 py-1 display-flex flex-col gap-1">
                                 <span className="text-base font-color-secondary font-medium">{webSearchCopy.title}</span>

@@ -5,29 +5,19 @@ import { logger } from '@beaver/agent-core/platform/logger';
 import { ExcludedLibrary } from '@beaver/agent-core/types/profile';
 import { ZoteroLibrary } from '@beaver/agent-core/types/zotero';
 import {
-    allLibrariesExcludedAtom,
     excludedEntryKey,
-    excludedLibrariesAtom,
-    isProfileLoadedAtom,
     libraryExclusionKey,
     localExcludedLibraryEntriesAtom,
-    profileWithPlanAtom,
 } from '../../atoms/profile';
 import {
     isUpdatingExcludedLibrariesAtom,
     toggleExcludedLibraryAtom,
 } from '../../atoms/excludedLibraries';
-import { localModeEnabledAtom } from '../../atoms/localMode';
 import { AlertIcon, CSSIcon, Icon } from '../icons/icons';
 import { SettingsGroup } from './components/SettingsElements';
 
-/**
- * Copy for the top of the library list. Local mode has no account and
- * nothing syncs across devices, so it drops the multi-device sentence.
- */
-export function libraryAccessDescription(localMode: boolean): string {
-    const base = 'Beaver only searches, reads, and edits the libraries checked here.';
-    return localMode ? base : `${base} This applies on every device signed in to your account.`;
+export function libraryAccessDescription(): string {
+    return 'Beaver only searches, reads, and edits the libraries checked here.';
 }
 
 /** Libraries shown before the list collapses behind "Show all". */
@@ -72,20 +62,11 @@ function compareLibraries(a: ZoteroLibrary, b: ZoteroLibrary): number {
  * implements the exclusion boundary, not a path that sends data anywhere.
  */
 const LibraryAccessList: React.FC = () => {
-    const localMode = useAtomValue(localModeEnabledAtom);
-    const cloudExcludedLibraries = useAtomValue(excludedLibrariesAtom);
     const localExcludedEntries = useAtomValue(localExcludedLibraryEntriesAtom);
-    // In local mode the pref may hold an invalid value (e.g. hand-edited);
+    // The pref may hold an invalid value (e.g. hand-edited);
     // treat that as "nothing excluded yet" for the checkboxes, but still warn.
-    const localEntriesInvalid = localMode && localExcludedEntries === null;
-    const excludedLibraries = localMode ? (localExcludedEntries ?? []) : cloudExcludedLibraries;
-    // The cloud exclusion list lives on the profile; until it has loaded, an
-    // empty list means "unknown", not "everything allowed", so no box is
-    // drawn. Local mode has no profile to wait for.
-    const profileLoaded = useAtomValue(isProfileLoadedAtom);
-    const profile = useAtomValue(profileWithPlanAtom);
-    const profileReady = localMode || (profileLoaded && profile !== null);
-    const allLibrariesExcludedInEffect = useAtomValue(allLibrariesExcludedAtom);
+    const localEntriesInvalid = localExcludedEntries === null;
+    const excludedLibraries = localExcludedEntries ?? [];
     const isUpdating = useAtomValue(isUpdatingExcludedLibrariesAtom);
     const toggleExcludedLibrary = useSetAtom(toggleExcludedLibraryAtom);
 
@@ -132,12 +113,8 @@ const LibraryAccessList: React.FC = () => {
         [excludedLibraries],
     );
     const personalExcluded = isPersonalLibraryExcluded(excludedLibraries);
-    // In local mode the checkboxes reflect the saved preference, so the "all
-    // excluded" warning follows it too rather than waiting for the plugin
-    // realm to re-publish the scope.
-    const allLibrariesExcludedPending = allLibraries !== null && allLibraries.length > 0
+    const allLibrariesExcluded = allLibraries !== null && allLibraries.length > 0
         && allLibraries.every((library) => excludedKeys.has(libraryExclusionKey(library)));
-    const allLibrariesExcluded = localMode ? allLibrariesExcludedPending : allLibrariesExcludedInEffect;
     const collapsible = (allLibraries?.length ?? 0) > COLLAPSED_LIBRARY_COUNT;
     const visibleLibraries = allLibraries && collapsible && !expanded
         ? allLibraries.slice(0, COLLAPSED_LIBRARY_COUNT)
@@ -151,7 +128,7 @@ const LibraryAccessList: React.FC = () => {
     return (
         <div className="display-flex flex-col gap-2">
             <div className="text-base font-color-secondary" style={{ paddingLeft: '2px' }}>
-                {libraryAccessDescription(localMode)}
+                {libraryAccessDescription()}
             </div>
 
             {(personalExcluded || allLibrariesExcluded || localEntriesInvalid) && (
@@ -166,15 +143,15 @@ const LibraryAccessList: React.FC = () => {
                             ? 'Your saved library list is invalid. Check a library below to reset it.'
                             : allLibrariesExcluded
                                 ? "All libraries are unchecked. Beaver can't access any libraries."
-                                : 'Your personal library is unchecked, so Beaver cannot use it on any of your devices.'}
+                                : 'Your personal library is unchecked, so Beaver cannot use it.'}
                     </span>
                 </div>
             )}
 
             <SettingsGroup>
-                {allLibraries === null || !profileReady ? (
+                {allLibraries === null ? (
                     <div className="p-2 text-base font-color-secondary">
-                        {allLibraries === null ? 'Loading libraries…' : 'Waiting for your Beaver account to load…'}
+                        Loading libraries…
                     </div>
                 ) : allLibraries.length === 0 ? (
                     <div className="p-2 text-base font-color-secondary">No libraries found.</div>
@@ -217,7 +194,7 @@ const LibraryAccessList: React.FC = () => {
                         </div>
                     );
                 })}
-                {allLibraries !== null && profileReady && collapsible && (
+                {allLibraries !== null && collapsible && (
                     <button
                         type="button"
                         className="display-flex flex-row items-center border-top-quinary text-base text-link-muted"

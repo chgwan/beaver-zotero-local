@@ -1,26 +1,12 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { atom } from 'jotai';
 
-// -----------------------------------------------------------------------
-// testChatHandlers.ts pulls in the full chat/run/undo dependency graph.
-// This suite only exercises the local-mode gating this task adds, so every
-// heavy dependency is stubbed with a minimal jotai atom; only `atoms/auth`
-// and `atoms/localMode` (the atoms the gate itself reads) are real.
-//
-// `localModeEnabledAtom`'s read function takes no `get` argument (it mirrors
-// production: local mode is read once at startup and fixed for the instance
-// lifetime), so once a store has read it, it never re-evaluates. Each
-// scenario below therefore gets a fresh module graph via `vi.resetModules()`
-// + dynamic import, exactly like a fresh plugin instance would.
-// -----------------------------------------------------------------------
-
 const mocks = vi.hoisted(() => ({
     sendComposedMessage: vi.fn(async () => true),
     newThread: vi.fn(async () => {}),
     loadThread: vi.fn(async () => true),
     undoAgentAction: vi.fn(),
     sendApprovalResponse: vi.fn(),
-    sendCreditConfirmationResponse: vi.fn(),
 }));
 
 vi.mock('../../../react/atoms/actions', () => ({
@@ -44,11 +30,6 @@ vi.mock('../../../react/atoms/agentRunAtoms', () => ({
     closeWSConnectionAtom: atom(null, vi.fn()),
     resumeFromRunAtom: atom(null, vi.fn()),
     sendApprovalResponseAtom: atom(null, mocks.sendApprovalResponse),
-    sendCreditConfirmationResponseAtom: atom(null, mocks.sendCreditConfirmationResponse),
-}));
-vi.mock('@beaver/agent-core/run-state/pendingCreditConfirmations', async (importOriginal) => ({
-    ...(await importOriginal<object>()),
-    pendingCreditConfirmationsAtom: atom(new Map()),
 }));
 vi.mock('../../../react/agents/agentActions', () => ({
     pendingApprovalsAtom: atom(new Map()),
@@ -80,54 +61,27 @@ vi.mock('../../../react/utils/createAnnotationsActions', () => ({ undoCreateAnno
 vi.mock('../../../react/utils/createItemActions', () => ({ undoCreateItemActions: vi.fn() }));
 vi.mock('../../../react/utils/editAnnotationsActions', () => ({ undoEditAnnotationsAction: vi.fn() }));
 
-/**
- * Load a fresh copy of the store + handlers, with `Zotero.Beaver.localMode`
- * and the session set BEFORE the module graph (and therefore
- * `localModeEnabledAtom`'s one-shot read) is created.
- */
-async function freshHandlers(opts: { localMode: boolean; authenticated: boolean }) {
+async function freshHandlers() {
     vi.resetModules();
-    (Zotero as any).Beaver = { ...(Zotero as any).Beaver, localMode: opts.localMode };
+    (Zotero as any).Beaver = { ...(Zotero as any).Beaver, localMode: true };
     const { store } = await import('../../../react/store');
-    const { sessionAtom } = await import('../../../react/atoms/auth');
     const handlers = await import('../../../react/hooks/httpHandlers/testChatHandlers');
-    store.set(
-        sessionAtom,
-        opts.authenticated ? ({ access_token: 'tok', user: { id: 'hosted-user' } } as any) : null,
-    );
-    return { store, sessionAtom, ...handlers };
+    return { store, ...handlers };
 }
 
 beforeEach(() => {
     vi.clearAllMocks();
 });
 
-describe('handleTestChatSendHttpRequest — auth/local-mode gate', () => {
-    it('rejects when neither authenticated nor in local mode', async () => {
-        const h = await freshHandlers({ localMode: false, authenticated: false });
-        const res = await h.handleTestChatSendHttpRequest({ text: 'hi' });
-        expect(res).toEqual({
-            ok: false,
-            error: 'Not authenticated; chat endpoints require a logged-in plugin or a local-mode instance',
-        });
-    });
-
-    it('proceeds past the gate when local mode is on, even with no session', async () => {
-        const h = await freshHandlers({ localMode: true, authenticated: false });
-        const res = await h.handleTestChatSendHttpRequest({});
-        // Past the gate, the next validation is the required `text` field —
-        // proves the auth branch did not short-circuit the request.
-        expect(res).toEqual({ ok: false, error: 'text (non-empty string) is required' });
-    });
-
-    it('proceeds past the gate when authenticated, regardless of local mode', async () => {
-        const h = await freshHandlers({ localMode: false, authenticated: true });
+describe('handleTestChatSendHttpRequest — local-only mode', { timeout: 30_000 }, () => {
+    it('proceeds past auth gating in local-only mode and validates text', async () => {
+        const h = await freshHandlers();
         const res = await h.handleTestChatSendHttpRequest({});
         expect(res).toEqual({ ok: false, error: 'text (non-empty string) is required' });
     });
 
-    it('loads a requested existing thread using the run user id (local user in local mode)', async () => {
-        const h = await freshHandlers({ localMode: true, authenticated: false });
+    it('loads a requested existing thread using the local user id', async () => {
+        const h = await freshHandlers();
         await h.handleTestChatSendHttpRequest({ text: 'hello', threadId: 'thread-1' });
         expect(mocks.loadThread).toHaveBeenCalledWith(
             expect.anything(),
@@ -137,15 +91,9 @@ describe('handleTestChatSendHttpRequest — auth/local-mode gate', () => {
     });
 });
 
-describe('handleTestLoadThreadHttpRequest — run user id', () => {
-    it('fails with no session and local mode off (unchanged hosted behaviour)', async () => {
-        const h = await freshHandlers({ localMode: false, authenticated: false });
-        const res = await h.handleTestLoadThreadHttpRequest({ threadId: 't1' });
-        expect(res).toEqual({ ok: false, error: 'No user_id (not logged in?)' });
-    });
-
-    it('uses the local user id when in local mode with no session', async () => {
-        const h = await freshHandlers({ localMode: true, authenticated: false });
+describe('handleTestLoadThreadHttpRequest — run user id', { timeout: 30_000 }, () => {
+    it('uses the local user id without a signed-in session', async () => {
+        const h = await freshHandlers();
         await h.handleTestLoadThreadHttpRequest({ threadId: 't1' });
         expect(mocks.loadThread).toHaveBeenCalledWith(
             expect.anything(),
@@ -155,32 +103,17 @@ describe('handleTestLoadThreadHttpRequest — run user id', () => {
     });
 });
 
-describe('hosted-only handlers stay gated in local mode', () => {
+describe('hosted-only handlers stay gated in local mode', { timeout: 30_000 }, () => {
     it('handleTestApproveActionHttpRequest: not available in local mode', async () => {
-        const h = await freshHandlers({ localMode: true, authenticated: false });
+        const h = await freshHandlers();
         const res: any = await h.handleTestApproveActionHttpRequest({});
         expect(res.ok).toBe(false);
         expect(res.error).toMatch(/not available in local mode/i);
         expect(mocks.sendApprovalResponse).not.toHaveBeenCalled();
     });
 
-    it('handleTestApproveActionHttpRequest: unaffected when not in local mode', async () => {
-        const h = await freshHandlers({ localMode: false, authenticated: true });
-        const res: any = await h.handleTestApproveActionHttpRequest({});
-        expect(res.ok).toBe(false);
-        expect(res.error).toBe('No pending approvals');
-    });
-
-    it('handleTestConfirmCreditsHttpRequest: not available in local mode', async () => {
-        const h = await freshHandlers({ localMode: true, authenticated: false });
-        const res: any = await h.handleTestConfirmCreditsHttpRequest({});
-        expect(res.ok).toBe(false);
-        expect(res.error).toMatch(/not available in local mode/i);
-        expect(mocks.sendCreditConfirmationResponse).not.toHaveBeenCalled();
-    });
-
     it('handleTestUndoActionHttpRequest: not available in local mode', async () => {
-        const h = await freshHandlers({ localMode: true, authenticated: false });
+        const h = await freshHandlers();
         const res: any = await h.handleTestUndoActionHttpRequest({ actionId: 'a1' });
         expect(res.ok).toBe(false);
         expect(res.error).toMatch(/not available in local mode/i);

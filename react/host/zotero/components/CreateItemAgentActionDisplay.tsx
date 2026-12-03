@@ -27,7 +27,7 @@ import {
     undoAgentActionAtom,
     withoutActionsAppliedElsewhereAtom,
 } from '../../../agents/agentActions';
-import { AckActionLink } from '@beaver/agent-core/transport/clients/agentActionsService';
+import type { AckActionLink } from '@beaver/agent-core/types/agentActions/base';
 import { CreateItemResultData } from '@beaver/agent-core/types/agentActions/items';
 import { webPageDetails, type ExternalReference } from '@beaver/agent-core/types/externalReferences';
 import { externalReferenceMappingAtom } from '@beaver/agent-core/citations/externalReferences';

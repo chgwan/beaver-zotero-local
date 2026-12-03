@@ -1,14 +1,20 @@
 /** Instance access diagnostics and temporary exclusion overrides for live tests. */
 
 import type { ExcludedLibrary } from '@beaver/agent-core/types/profile';
-import type { ZoteroLibrary } from '@beaver/agent-core/types/zotero';
+import {
+    readLocalExcludedLibrariesPref,
+    writeLocalExcludedLibrariesPref,
+} from '../../libraryScope';
 
 /** Snapshot of the derived exclusion state for assertions/restore. */
 function currentExclusionState() {
+    const libraries = Zotero.Libraries?.getAll?.() ?? [];
     return {
-        excluded_libraries: Zotero.Beaver.account?.getSnapshot().data?.profile.excluded_libraries ?? [],
+        excluded_libraries: readLocalExcludedLibrariesPref() ?? [],
         searchable_library_ids: Zotero.Beaver.searchableLibraryIds ?? [],
-        local_library_ids: (Zotero.Beaver.account?.getSnapshot().libraries ?? []).map((lib: ZoteroLibrary) => lib.library_id),
+        local_library_ids: libraries
+            .filter((lib) => lib.libraryType === 'user' || lib.libraryType === 'group')
+            .map((lib) => lib.libraryID),
     };
 }
 
@@ -32,21 +38,12 @@ function libraryIdToExcludedEntry(libraryId: number): ExcludedLibrary | null {
  */
 export async function handleTestExcludedLibrariesHttpRequest(request: any) {
     const action = request?.action ?? 'get';
-    const profile = Zotero.Beaver.account?.getSnapshot().data;
 
     if (action === 'get') {
-        return { ok: true, has_profile: !!profile, ...currentExclusionState() };
+        return { ok: true, has_profile: true, ...currentExclusionState() };
     }
 
     if (action === 'set') {
-        if (!profile) {
-            return {
-                ok: false,
-                has_profile: false,
-                error: 'No profile loaded; cannot set excluded libraries',
-            };
-        }
-
         let entries: ExcludedLibrary[];
         if (Array.isArray(request.excluded_libraries)) {
             entries = request.excluded_libraries as ExcludedLibrary[];
@@ -58,13 +55,12 @@ export async function handleTestExcludedLibrariesHttpRequest(request: any) {
             return { ok: false, error: 'Provide exclude_library_ids or excluded_libraries' };
         }
 
-        Zotero.Beaver.account!.setExcludedLibrariesForTesting(entries);
+        writeLocalExcludedLibrariesPref(entries);
         return { ok: true, has_profile: true, ...currentExclusionState() };
     }
 
     if (action === 'reset') {
-        if (!profile) return { ok: false, has_profile: false, error: 'No profile loaded' };
-        await Zotero.Beaver.account!.clearExcludedLibrariesForTesting();
+        writeLocalExcludedLibrariesPref([]);
         return { ok: true, has_profile: true, ...currentExclusionState() };
     }
 

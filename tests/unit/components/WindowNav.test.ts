@@ -18,16 +18,11 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('jotai', () => ({ useAtomValue: () => null, useSetAtom: () => vi.fn() }));
 vi.mock('../../../react/atoms/threads', () => ({ newThreadAtom: {} }));
-vi.mock('../../../react/atoms/auth', () => ({ userAtom: {} }));
-vi.mock('../../../react/atoms/localMode', () => ({ localModeEnabledAtom: {} }));
-vi.mock('../../../react/atoms/profile', () => ({ creditPlanAtom: {}, hasCreditPlanAtom: {} }));
 vi.mock('../../../react/runtime/SurfaceWindowContext', () => ({ useSurfaceWindow: () => window }));
 vi.mock('../../../react/hooks/useThreadHistory', () => ({ useThreadHistory: () => mocks.history }));
 vi.mock('../../../react/hooks/useThreadHistoryScroll', () => ({
     useThreadHistoryScroll: () => ({ scrollRef: { current: null }, sentinelRef: { current: null } }),
 }));
-vi.mock('../../../react/components/ui/buttons/UserAccountMenuButton', () => ({ useAccountMenuItems: () => [] }));
-vi.mock('../../../react/components/preferences/BillingSection', () => ({ formatPlanName: () => '' }));
 vi.mock('../../../react/components/ChatLoadFailure', () => ({ default: () => null }));
 vi.mock('../../../react/components/icons/icons', () => {
     const NullIcon = () => null;
@@ -35,7 +30,6 @@ vi.mock('../../../react/components/icons/icons', () => {
         DeleteIcon: NullIcon, EditIcon: NullIcon, PinIcon: NullIcon, PinOffIcon: NullIcon };
 });
 vi.mock('@beaver/agent-ui/icons/Spinner', () => ({ default: () => null }));
-vi.mock('@beaver/agent-ui/primitives/MenuButton', () => ({ default: () => null }));
 vi.mock('@beaver/agent-ui/primitives/Tooltip', () => ({ default: ({ children }: any) => children }));
 
 import WindowNav from '../../../react/components/window/WindowNav';

@@ -1,4 +1,3 @@
-import { setCredentialAdapter } from '@beaver/agent-core/transport/credentials';
 /**
  * Ordering between streamed parts and everything else on the socket.
  *
@@ -12,24 +11,14 @@ import { setCredentialAdapter } from '@beaver/agent-core/transport/credentials';
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { mockSupabase, processToolReturnResults } = vi.hoisted(() => ({
+const { processToolReturnResults } = vi.hoisted(() => ({
     processToolReturnResults: vi.fn(),
-    mockSupabase: {
-        auth: {
-            getSession: vi.fn(),
-            refreshSession: vi.fn(),
-        },
-    },
 }));
 
 vi.mock('../../../react/agents/toolResultProcessing', () => ({ processToolReturnResults }));
 
 vi.mock('../../../react/runtime/windowRuntime', () => ({
     tryGetWindowRuntime: () => ({ hostWindow: frozenWindow }),
-}));
-
-vi.mock('@beaver/agent-core/transport/supabaseClient', () => ({
-    supabase: mockSupabase,
 }));
 
 vi.mock('@beaver/agent-core/platform/logger', () => ({
@@ -208,37 +197,5 @@ describe('streamed parts and the other WebSocket callbacks', () => {
         } as WSToolCallProgressEvent);
 
         expect(streamedText(chatStore().get(activeRunAtom))).toBe('The whole answer.');
-    });
-});
-
-
-describe('WebSocket account lifetime', () => {
-    afterEach(() => setCredentialAdapter(undefined));
-    it('rejects a write when the account changes during an already-entered async callback', async () => {
-        let generation = 1;
-        setCredentialAdapter({auth: mockSupabase.auth as any, getGeneration: () => generation});
-        let resume!: () => void;
-        processToolReturnResults.mockImplementationOnce(async (_part, set) => {
-            await new Promise<void>(resolve => { resume = resolve; });
-            set(activeRunAtom, null);
-        });
-        const set = vi.fn();
-        const callbacks = createWSCallbacks(set as any);
-        const pending = callbacks.onToolReturn({run_id: 'run-1', part: {part_kind: 'tool-return'}} as any);
-        generation++;
-        resume();
-        await expect(pending).rejects.toMatchObject({code: 'ACCOUNT_CHANGED'});
-        expect(set).not.toHaveBeenCalled();
-    });
-    it('rejects every stale callback even if the run never emitted an error', async () => {
-        let generation = 1;
-        setCredentialAdapter({auth: mockSupabase.auth as any, getGeneration: () => generation});
-        const set = vi.fn();
-        const callbacks = createWSCallbacks(set as any);
-        generation++;
-        for (const callback of Object.values(callbacks)) {
-            if (typeof callback === 'function') await callback({});
-        }
-        expect(set).not.toHaveBeenCalled();
     });
 });

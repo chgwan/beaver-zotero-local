@@ -52,7 +52,9 @@ export const getCustomChatModelsFromPreferences = (): CustomChatModel[] => {
                 title: 'Custom Models Configuration Error',
                 text: 'Failed to parse custom models configuration. Please check that beaver.customChatModels contains valid JSON.',
                 expire: false,
-                learnMoreUrl: `${process.env.WEBAPP_BASE_URL}/docs/custom-models`,
+                learnMoreUrl: process.env.WEBAPP_BASE_URL
+                    ? `${process.env.WEBAPP_BASE_URL}/docs/custom-models`
+                    : '',
                 learnMoreLabel: 'Configuration Guide'
             });
         }

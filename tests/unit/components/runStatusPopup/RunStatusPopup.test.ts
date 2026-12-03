@@ -187,7 +187,7 @@ describe('RunStatusPopup batch progress', () => {
         render();
         expect(bar()).not.toBeNull();
 
-        mocks.card = { ...running(), kind: 'credit', title: 'T', message: 'M', approveLabel: 'Continue', declineLabel: 'Wrap up', decideDisabled: false, onDecide: vi.fn() };
+        mocks.card = { ...running(), kind: 'completed', outcome: 'completed', detail: null, artifacts: [], hiddenArtifactCount: 0, changes: null, onReviewChanges: vi.fn() };
         render();
         expect(bar()).toBeNull();
     });

@@ -361,23 +361,13 @@ describe('QuickPromptPopup', () => {
         expect(mocks.dispatch).toHaveBeenCalledWith('toggleChat', { forceOpen: true });
     });
 
-    it('explains a gated account and offers Beaver instead of a composer', async () => {
-        store.set(chatAccessGateAtom as any, 'signed-out');
+    it('moves from a loading notice to the composer once Beaver is ready', async () => {
+        store.set(chatAccessGateAtom as any, 'loading');
         mount();
         await fireShortcut();
-        expect(store.get(quickPromptStateAtom)).toEqual({ mode: 'blocked', reason: 'signed-out' });
+        expect(store.get(quickPromptStateAtom)).toEqual({ mode: 'blocked', reason: 'loading' });
         expect(container.querySelector('.stub-composer')).toBeNull();
         expect(container.querySelector('[data-testid="drop-zone"]')).toBeNull();
-        expect(container.textContent).toContain('Sign in to use Beaver');
-        const open = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.includes('Open Beaver'))!;
-        act(() => { open.click(); });
-        expect(mocks.dispatch).toHaveBeenCalledWith('toggleChat', { forceOpen: true });
-    });
-
-    it('moves from a loading notice to the composer once Beaver is ready', async () => {
-        store.set(chatAccessGateAtom as any, 'connecting');
-        mount();
-        await fireShortcut();
         expect(container.textContent).toContain('Beaver is still loading');
         await act(async () => {
             store.set(chatAccessGateAtom as any, null);

@@ -5,9 +5,8 @@
  * (columns / lines / items / sentences) on the live reader. Useful
  * for dev-time inspection of the detection pipeline.
  *
- * Bbox computation is delegated to `extractionOverlay.ts` so the
- * visualizer and the headless `/beaver/test/pdf-render-overlay` endpoint
- * always show the same boxes.
+ * Bbox computation is delegated to `extractionOverlay.ts` so live reader
+ * annotations stay aligned with the structured extraction pipeline.
  */
 
 import { logger } from "@beaver/agent-core/platform/logger";

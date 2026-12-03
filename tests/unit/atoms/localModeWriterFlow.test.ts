@@ -9,10 +9,9 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { loopCalls, script, backendProbe } = vi.hoisted(() => ({
+const { loopCalls, script } = vi.hoisted(() => ({
     loopCalls: [] as any[],
     script: [] as Array<'answer' | 'fail' | 'hang'>,
-    backendProbe: { calls: 0 },
 }));
 
 vi.mock('@beaver/agent-local/run/localAgentLoop', () => ({
@@ -61,8 +60,7 @@ vi.mock('../../../react/utils/annotationUtils', () => ({
     BeaverTemporaryAnnotations: { cleanupAll: vi.fn().mockResolvedValue(undefined) },
 }));
 
-import { setBackendAccessPolicy } from '@beaver/agent-core/transport/backendAccessPolicy';
-import { getCredentialGeneration } from '@beaver/agent-core/transport/credentials';
+import { getCredentialGeneration } from '../../../react/utils/credentialGeneration';
 import { activeRunAtom, currentThreadIdAtom, threadRunsAtom } from '@beaver/agent-core/run-state/atoms';
 import { store } from '../../../react/store';
 import {
@@ -87,17 +85,12 @@ import { ThreadPresence } from '../../../src/services/threads/threadPresence';
 import { chatStore } from '../../helpers/runSession';
 
 initializeWindowRuntime({ id: 'a', status: 'ready', hostWindow: {} } as any);
-setBackendAccessPolicy(() => {
-    backendProbe.calls++;
-    return false;
-});
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 beforeEach(() => {
     loopCalls.length = 0;
     script.length = 0;
-    backendProbe.calls = 0;
     releaseWriter(getRunSession());
     clearClientShutDownLatch();
     const presence = new ThreadPresence();
@@ -133,7 +126,6 @@ beforeEach(() => {
 });
 
 function expectNoBackendAndNoPopups() {
-    expect(backendProbe.calls).toBe(0);
     expect(store.get(popupMessagesAtom)).toEqual([]);
 }
 
@@ -247,6 +239,5 @@ describe('the admission poller in local mode', () => {
         setAdmission(chatStore().set, 'local-thread', null, { state: 'active', run_id: 'r1' });
 
         expect(setTimeoutSpy).not.toHaveBeenCalled();
-        expect(backendProbe.calls).toBe(0);
     });
 });

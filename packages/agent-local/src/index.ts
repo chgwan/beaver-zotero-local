@@ -79,7 +79,15 @@ export type {
 } from './run/frameEmitter';
 export { runLocalAgentLoop, formatSources, MAX_PAUSE_CONTINUATIONS } from './run/localAgentLoop';
 export type { LocalAgentLoopOptions } from './run/localAgentLoop';
-export { buildRunHistory, estimateTokens, HISTORY_CONTEXT_SHARE } from './run/runHistory';
+export {
+    buildRunHistory,
+    estimateTokens,
+    HISTORY_CONTEXT_SHARE,
+    OMITTED_EXCLUDED_TOOL_RESULT_ERROR,
+    isToolCallArgsExcluded,
+    scrubToolCallArgs,
+    scrubToolReturnPart,
+} from './run/runHistory';
 export {
     CHARS_PER_TOKEN,
     DEFAULT_CONTEXT_WINDOW,
@@ -91,7 +99,7 @@ export {
     tokensForChars,
     transcriptBudget,
 } from './run/contextBudget';
-export type { RunHistoryOptions } from './run/runHistory';
+export type { RunHistoryOptions, ScrubToolReturnOptions } from './run/runHistory';
 export { buildSystemPrompt } from './run/systemPrompt';
 export type { SystemPromptOptions } from './run/systemPrompt';
 export { buildToolReturnMetadata } from './run/toolReturnMetadata';

@@ -1,3 +1,4 @@
+import type { ZoteroInstanceRef } from "@beaver/agent-core/types/threads";
 import type { ChatLoadError } from "./chatLoadError";
 export interface ThreadData {
     id: string;
@@ -78,4 +79,28 @@ export interface ThreadListViewState {
     error: ChatLoadError | null;
     /** When the view last completed a load, for the staleness check. */
     loadedAt: number;
+}
+
+/** Thread metadata supplied when persisting a local run to SQLite. */
+export interface LocalThreadMeta {
+    threadId: string;
+    initialTitle: string;
+    zoteroUserId?: string | null;
+    zoteroLocalId?: string | null;
+    agentName?: string | null;
+}
+
+/** Parameters for listing or searching local threads. */
+export interface ListThreadsParams {
+    query?: string;
+    limit: number;
+    offset?: number;
+    scope?: ZoteroInstanceRef;
+}
+
+/** Paginated thread list result from `LocalThreadStore.listThreads`. */
+export interface ListThreadsResult {
+    threads: ThreadData[];
+    hasMore: boolean;
+    otherInstanceCount: number;
 }

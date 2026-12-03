@@ -3,33 +3,31 @@
 [![zotero target version](https://img.shields.io/badge/Zotero-7--10-green?style=flat-square&logo=zotero&logoColor=CC2936)](https://www.zotero.org)
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue?style=flat-square)](LICENSE)
 
-**Beaver Local is a fork of [Beaver](https://github.com/jlegewie/beaver-zotero) for Zotero that runs on your own LLM provider.** It needs no account and talks to no Beaver servers: your library, your API key, your model.
+**Beaver Local is a purely local fork of [Beaver](https://github.com/jlegewie/beaver-zotero) for Zotero that runs directly on your own LLM provider.** It has no Beaver account, no Supabase client, and no Beaver servers: your library, your API key, your model.
 
-Beaver is an AI research agent that lives inside Zotero, built by [jlegewie](https://github.com/jlegewie) at [beaverapp.ai](https://www.beaverapp.ai). This fork adds a **local mode**: the agent loop runs inside the plugin and calls your provider directly, while the chat UI stays the same.
+Beaver is an AI research agent that lives inside Zotero, created by [jlegewie](https://github.com/jlegewie) at [beaverapp.ai](https://www.beaverapp.ai). Beaver Local removes the hosted Beaver backend, cloud OCR, embedding queue, and login stack, while keeping the local agent loop (`LocalAgentService`), persistent SQLite chat history, read-only local chat tools (with preserved write-action handlers/approval UI), review tables, exports, and MCP server inside the plugin.
 
-> **Status: early.** All of local mode is unit-tested, but it has had little use in a real Zotero yet. Please [open an issue](https://github.com/chgwan/beaver-zotero-local/issues) with the Error Console output (Tools → Developer → Error Console) if something breaks.
+> **Status: active development.** Report issues with the Error Console output (`Tools -> Developer -> Error Console`) at [chgwan/beaver-zotero-local](https://github.com/chgwan/beaver-zotero-local/issues).
 
 ---
 
-## What local mode does
+## What Beaver Local does
 
-- **No login.** Bring your own API key; there is no Beaver account or subscription.
-- **No Beaver servers.** Requests go only to your model endpoint and, if enabled, the scholarly search APIs. Backend access is blocked in every part of the plugin.
-- **Any compatible provider.** OpenAI-compatible endpoints (OpenAI, OpenRouter, DeepSeek, local servers such as Ollama, LM Studio or vLLM) and the Anthropic Messages API.
-- **Chat with your library.** The agent searches metadata and full text, lists items, collections, tags and libraries, reads notes and annotations, and reads PDF and EPUB attachments.
-- **Reader integration.** Ask about the open paper, or run an action on a text selection or an annotation.
-- **Scholarly search.** OpenAlex and Semantic Scholar, free and keyless by default, with optional keys for higher limits.
-- **Web search.** Uses the provider's own hosted search tool (Anthropic, OpenAI, OpenRouter); toggle it with the globe icon in the composer.
-- **Library exclusions.** Libraries you exclude in Preferences are never sent to the model.
+- **No login.** Bring your own API key (or a keyless local loopback server); there is no Beaver account or subscription.
+- **No Beaver servers.** Requests go only to your configured model endpoint and, when enabled, OpenAlex / Semantic Scholar APIs.
+- **Persistent cross-window chat history.** Chats persist in `<Zotero Data Directory>/beaver.sqlite` (`local_threads`, `local_runs`, `local_thread_items`), sync across windows, auto-title from the prompt (up to 60 characters without overwriting manual renames), support rename, pin, delete, open-in-window, and search, and scrub newly excluded library data on reload and replay.
+- **Any compatible provider.** OpenAI-compatible endpoints (OpenAI, OpenRouter, DeepSeek, Ollama, LM Studio, vLLM) and the Anthropic Messages API.
+- **Read-only local chat tools & preserved write infrastructure.** The local chat agent (`LocalToolCatalog`) exposes read-only library tools (`READ_ONLY_TOOLS`: metadata/full-text search, items, collections, tags, libraries, notes, annotations, and MuPDF WASM `read_attachment`) plus `scholarly_search` and provider-hosted web search; write-action handlers and approval UI (`agentDataProvider/actions/`, UI action cards) and MCP server write tools remain preserved in the codebase.
+- **Review tables, exports & MCP server.** Built-in review tables & Word protocol (`artifacts`), note/report/DOCX/Markdown export (`@beaver/agent-export`), and Zotero MCP server integration.
+- **Reader integration & search.** Ask about the open paper, run selection/annotation actions, query OpenAlex / Semantic Scholar (`scholarly_search`), or use provider-hosted web search via the composer globe button.
+- **Library exclusions.** Libraries excluded in **Preferences → Search & Files → Libraries** are blocked from tools/attachments and scrubbed on reload and replay.
 
-### Not available in local mode
+### Removed hosted / cloud / CLI features
 
-These upstream features depend on the Beaver backend:
-
-- sentence-level citations and semantic (embedding) search
-- write actions: annotating PDFs, editing notes, organizing the library
-- threads that persist across restarts or sync across windows
-- the MCP server and cloud OCR
+- Beaver accounts, hosted plans/credits, `@supabase/supabase-js`, and cross-device cloud thread sync
+- Cloud OCR, background embedding/OCR processing queues, and remote semantic (embedding) search
+- Hosted sentence-level inline citation alignment
+- Standalone `beaver-extract` Node CLI / debug tooling
 
 ---
 
@@ -44,18 +42,18 @@ Beaver Local uses the same add-on ID as Beaver, so it **replaces** an installed 
 ## Set up a provider
 
 1. Open Beaver with the icon at the top right of the main window, or press **Ctrl+J** (**⌘J** on macOS).
-2. Open Beaver **Preferences → API Keys → Local Mode**.
+2. Open Beaver **Preferences → API Keys → Custom Providers**.
 3. Add a provider:
-   - **Endpoint:** for example `https://api.openai.com/v1`, `https://openrouter.ai/api/v1`, `https://api.anthropic.com` or `http://localhost:11434/v1`
-   - **API key:** may be left empty for a local server on `localhost`
-   - **Format:** `openai` or `anthropic`
+    - **Endpoint:** for example `https://api.openai.com/v1`, `https://openrouter.ai/api/v1`, `https://api.anthropic.com` or `http://localhost:11434/v1`
+    - **API key:** may be left empty for a local server on `localhost`
+    - **Format:** `openai` or `anthropic`
 4. Use **Test Endpoint** to check the connection, then restart Zotero.
 5. Pick the model in the composer and start chatting.
 
 Optional settings:
 
-- **Preferences → Search:** turn scholarly search on or off, add OpenAlex and Semantic Scholar API keys, allow web search and set the maximum searches per request.
-- **Preferences → Advanced → Allow Library Access:** exclude libraries from the agent.
+- **Preferences → API Keys → Search:** turn scholarly search on or off, add OpenAlex and Semantic Scholar API keys, allow web search and set the maximum searches per request.
+- **Preferences → Search & Files → Libraries:** exclude libraries from the agent.
 
 ---
 
@@ -70,11 +68,11 @@ npm ci
 npm run build
 ```
 
-The XPI is written to `.scaffold/build/beaver-local.xpi`. No server settings are needed: a build without Beaver backend configuration always starts in local mode.
+The XPI is written to `.scaffold/build/beaver-local.xpi`. No server environment variables or `.env` files are needed; the build is purely local-only (`build:staging`, `build-react:staging`, and CLI `beaver-extract` scripts were removed).
 
 Dependency install scripts are disabled in `.npmrc`; neither the build nor the tests need them. The unit tests need Node 22.16 or later, for `node:sqlite`.
 
-Run the unit tests with `npm test`.
+Run the unit tests with `npm test`, and verify package boundaries with `npm run typecheck:core`, `npm run typecheck:ui`, `npm run typecheck:export`, `npm run typecheck:local`, and `npm run check:bundle`.
 
 ## Versioning
 

@@ -1,7 +1,7 @@
 import { isThreadListViewAtom } from "../atoms/ui";
 import { isRunActive } from "@beaver/agent-core/agents/types";
-import { getCredentialGeneration } from "@beaver/agent-core/transport/credentials";
 import { atom, type Getter } from "jotai";
+import { getCredentialGeneration } from "../utils/credentialGeneration";
 import { isWSChatPendingAtom } from "../atoms/agentRunAtoms";
 import { accountGenerationAtom, searchableLibraryIdsAtom } from "../atoms/profile";
 import { threadAdmissionAtom, type AdmissionSnapshot } from "../../src/services/agentRuns/threadAdmission";

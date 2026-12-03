@@ -3,17 +3,9 @@ import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { createStore, Provider } from 'jotai';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { ExcludedLibrary } from '@beaver/agent-core/types/profile';
-import {
-    isProfileLoadedAtom,
-    localZoteroLibrariesAtom,
-    profileProjectionAtom,
-} from '../../../react/atoms/profile';
+import { localZoteroLibrariesAtom } from '../../../react/atoms/profile';
 import LibraryAccessList from '../../../react/components/preferences/LibraryAccessList';
 
-// The real profile atoms drive the checkboxes, so the list is proven to use
-// the same exclusion keying as the searchable-library boundary. Only the
-// account round-trip and the local item counts are stood in for.
 const { toggled, state, counts, localPrefs } = vi.hoisted(() => ({
     toggled: [] as any[],
     state: { updating: false },
@@ -72,22 +64,6 @@ afterEach(() => {
     (Zotero as any).Beaver = previousBeaver;
 });
 
-/** A loaded profile carrying only the exclusions; nothing else on it is read here. */
-function storeWithProfile(excluded: ExcludedLibrary[] | null) {
-    const store = createStore();
-    store.set(localZoteroLibrariesAtom, localLibraries);
-    if (excluded !== null) {
-        store.set(isProfileLoadedAtom, true);
-        store.set(profileProjectionAtom, { excluded_libraries: excluded } as any);
-    }
-    return store;
-}
-
-/**
- * Local mode: no profile, a preference-backed pending list, and the plugin
- * realm's in-effect scope (only re-read at startup, so it can lag a pending
- * edit). `searchableLibraryIds` omitted means the scope is not yet known.
- */
 function storeWithLocalMode({
     localExcludedRaw,
     searchableLibraryIds,
@@ -123,30 +99,26 @@ function checkboxes(container: HTMLElement): HTMLInputElement[] {
 }
 
 it('lists the personal library first, then groups, with a checked box per accessible library and item counts', async () => {
-    await render(storeWithProfile([{ type: 'group', group_id: 77 }]), (container) => {
-        const boxes = checkboxes(container);
-        expect(boxes.map((box) => box.getAttribute('aria-label'))).toEqual([
-            'Allow Beaver to use My Library',
-            'Allow Beaver to use Shared Group',
-        ]);
-        expect(boxes.map((box) => box.checked)).toEqual([true, false]);
-        expect(container.textContent).toContain('10 items, 1 attachments');
-        expect(container.textContent).toContain('20 items, 2 attachments');
-        expect(container.textContent).not.toContain('A Feed');
-        expect(container.textContent).toContain('every device signed in to your account');
-        expect(container.querySelector('[role="alert"]')).toBeNull();
-    });
-});
-
-it('draws no checkbox until the profile that holds the exclusions has loaded', async () => {
-    await render(storeWithProfile(null), (container) => {
-        expect(checkboxes(container)).toHaveLength(0);
-        expect(container.textContent).toContain('Waiting for your Beaver account to load…');
-    });
+    await render(
+        storeWithLocalMode({ localExcludedRaw: JSON.stringify([{ type: 'group', group_id: 77 }]), searchableLibraryIds: [1] }),
+        (container) => {
+            const boxes = checkboxes(container);
+            expect(boxes.map((box) => box.getAttribute('aria-label'))).toEqual([
+                'Allow Beaver to use My Library',
+                'Allow Beaver to use Shared Group',
+            ]);
+            expect(boxes.map((box) => box.checked)).toEqual([true, false]);
+            expect(container.textContent).toContain('10 items, 1 attachments');
+            expect(container.textContent).toContain('20 items, 2 attachments');
+            expect(container.textContent).not.toContain('A Feed');
+            expect(container.textContent).not.toContain('every device signed in to your account');
+            expect(container.querySelector('[role="alert"]')).toBeNull();
+        },
+    );
 });
 
 it('toggles exclusion through the shared atom from the checkbox and from the row', async () => {
-    await render(storeWithProfile([]), async (container) => {
+    await render(storeWithLocalMode({ searchableLibraryIds: [1, 2] }), async (container) => {
         const [personal, group] = checkboxes(container);
         await act(async () => personal.click());
         expect(toggled).toHaveLength(1);
@@ -158,11 +130,11 @@ it('toggles exclusion through the shared atom from the checkbox and from the row
 });
 
 it('warns when the personal library or every library is unchecked', async () => {
-    await render(storeWithProfile([{ type: 'user' }]), (container) => {
+    await render(storeWithLocalMode({ localExcludedRaw: JSON.stringify([{ type: 'user' }]), searchableLibraryIds: [2] }), (container) => {
         expect(container.querySelector('[role="alert"]')?.textContent).toContain('personal library is unchecked');
         expect(checkboxes(container).map((box) => box.checked)).toEqual([false, true]);
     });
-    await render(storeWithProfile([{ type: 'user' }, { type: 'group', group_id: 77 }]), (container) => {
+    await render(storeWithLocalMode({ localExcludedRaw: JSON.stringify([{ type: 'user' }, { type: 'group', group_id: 77 }]), searchableLibraryIds: [] }), (container) => {
         expect(container.querySelector('[role="alert"]')?.textContent).toContain("can't access any libraries");
         expect(checkboxes(container).every((box) => !box.checked)).toBe(true);
     });
@@ -170,7 +142,7 @@ it('warns when the personal library or every library is unchecked', async () => 
 
 it('disables every checkbox while an update is in flight and ignores clicks', async () => {
     state.updating = true;
-    await render(storeWithProfile([]), async (container) => {
+    await render(storeWithLocalMode({ searchableLibraryIds: [1, 2] }), async (container) => {
         const boxes = checkboxes(container);
         expect(boxes.every((box) => box.disabled)).toBe(true);
         await act(async () => (boxes[0].closest('div[style]') as HTMLElement).click());
@@ -180,7 +152,10 @@ it('disables every checkbox while an update is in flight and ignores clicks', as
 
 it('collapses long lists to three libraries and says how many hidden ones are unchecked', async () => {
     const many = Array.from({ length: 6 }, (_, i) => ({ libraryID: 10 + i, id: 100 + i, name: `Group ${i}`, isGroup: true, libraryType: 'group' }));
-    const store = storeWithProfile([{ type: 'group', group_id: 104 }, { type: 'group', group_id: 105 }]);
+    const store = storeWithLocalMode({
+        localExcludedRaw: JSON.stringify([{ type: 'group', group_id: 104 }, { type: 'group', group_id: 105 }]),
+        searchableLibraryIds: [1, 2, 10, 11, 12, 13],
+    });
     store.set(localZoteroLibrariesAtom, [...localLibraries, ...many.map((g) => ({
         library_id: g.libraryID, group_id: g.id, name: g.name, is_group: true, type: 'group', type_id: 0, read_only: false,
     }))]);
@@ -199,12 +174,12 @@ it('collapses long lists to three libraries and says how many hidden ones are un
 });
 
 it('never collapses a list of three or fewer libraries', async () => {
-    await render(storeWithProfile([]), (container) => {
+    await render(storeWithLocalMode({ searchableLibraryIds: [1, 2] }), (container) => {
         expect(checkboxes(container)).toHaveLength(2);
         expect(container.querySelector('button[aria-expanded]')).toBeNull();
     });
     const third = [{ libraryID: 10, id: 100, name: 'Group 0', isGroup: true, libraryType: 'group' }];
-    await render(storeWithProfile([]), (container) => {
+    await render(storeWithLocalMode({ searchableLibraryIds: [1, 2, 10] }), (container) => {
         expect(checkboxes(container)).toHaveLength(3);
         expect(container.querySelector('button[aria-expanded]')).toBeNull();
     }, third);
@@ -215,8 +190,7 @@ it('collapses at exactly four libraries and re-collapses to three on Show fewer'
         { libraryID: 10, id: 100, name: 'Group 0', isGroup: true, libraryType: 'group' },
         { libraryID: 11, id: 101, name: 'Group 1', isGroup: true, libraryType: 'group' },
     ];
-    // Sorted: My Library, Group 0, Group 1, then Shared Group hidden and unchecked.
-    await render(storeWithProfile([{ type: 'group', group_id: 77 }]), async (container) => {
+    await render(storeWithLocalMode({ localExcludedRaw: JSON.stringify([{ type: 'group', group_id: 77 }]), searchableLibraryIds: [1, 10, 11] }), async (container) => {
         expect(checkboxes(container)).toHaveLength(3);
         expect(checkboxes(container).every((box) => box.checked)).toBe(true);
         const toggle = container.querySelector<HTMLButtonElement>('button[aria-expanded]')!;
@@ -233,7 +207,7 @@ it('collapses at exactly four libraries and re-collapses to three on Show fewer'
 
 it('still lists a library whose item count could not be read', async () => {
     counts.mockRejectedValueOnce(new Error('db locked'));
-    await render(storeWithProfile([]), (container) => {
+    await render(storeWithLocalMode({ searchableLibraryIds: [1, 2] }), (container) => {
         expect(checkboxes(container)).toHaveLength(2);
         expect(container.textContent).toContain('My Library');
     });

@@ -4,6 +4,7 @@ import { currentThreadIdAtom } from '@beaver/agent-core/run-state/atoms';
 import { useSurfaceWindow } from '../runtime/SurfaceWindowContext';
 import { useChatReconnect } from './useChatReconnect';
 import { userAtom } from '../atoms/auth';
+import { LOCAL_USER_ID } from '../atoms/localMode';
 import { searchableLibraryIdsAtom } from '../atoms/profile';
 import { showAllThreadInstancesAtom } from '../atoms/ui';
 import { ThreadData, loadThreadAtom } from '../atoms/threads';
@@ -94,6 +95,7 @@ export interface ThreadHistory {
 export function useThreadHistory({ filter = null, onFilterUnavailable }: UseThreadHistoryOptions = {}): ThreadHistory {
     const surfaceWindow = useSurfaceWindow();
     const user = useAtomValue(userAtom);
+    const userId = user?.id ?? LOCAL_USER_ID;
     const currentThreadId = useAtomValue(currentThreadIdAtom);
     const showAllInstances = useAtomValue(showAllThreadInstancesAtom);
     const searchableLibraryIds = useAtomValue(searchableLibraryIdsAtom);
@@ -129,10 +131,8 @@ export function useThreadHistory({ filter = null, onFilterUnavailable }: UseThre
     // each produce a different one, so a response can only ever land in the
     // view that asked for it.
     const viewKey = useMemo(
-        () => (user
-            ? threadViewKey({ userId: user.id, query: filter ? '' : activeQuery, showAll: showAllInstances, scope: instanceRef, filter })
-            : ''),
-        [user, activeQuery, showAllInstances, instanceRef, filter]
+        () => threadViewKey({ userId, query: filter ? '' : activeQuery, showAll: showAllInstances, scope: instanceRef, filter }),
+        [userId, activeQuery, showAllInstances, instanceRef, filter]
     );
     const view = views.get(viewKey) ?? EMPTY_THREAD_VIEW;
     const isLoading = view.status === 'loading';
@@ -140,7 +140,6 @@ export function useThreadHistory({ filter = null, onFilterUnavailable }: UseThre
     // Load this view. Item-filtered mode uses its own loader; both merge into
     // the same entity store.
     useEffect(() => {
-        if (!user) return;
         if (filter) {
             // Exclusions can change (Beaver Preferences) while the view is open,
             // so re-check at load time instead of trusting a stale atom.
@@ -158,7 +157,7 @@ export function useThreadHistory({ filter = null, onFilterUnavailable }: UseThre
             // Only a scoped first page can report how many threads scoping hides.
             includeOtherCount: scope !== undefined,
         });
-    }, [user, viewKey, filter, activeQuery, scope, searchableLibraryIds, loadPage, loadByItem, onFilterUnavailable, view.loadedAt]);
+    }, [viewKey, filter, activeQuery, scope, searchableLibraryIds, loadPage, loadByItem, onFilterUnavailable, view.loadedAt]);
 
     // Pinned chats reach further back than the paginated window, so they are
     // a second discovery query into the same view. A search shows only its
@@ -166,9 +165,9 @@ export function useThreadHistory({ filter = null, onFilterUnavailable }: UseThre
     // the group.
     const showPinnedGroup = !activeQuery && !filter;
     useEffect(() => {
-        if (!user || !showPinnedGroup) return;
+        if (!showPinnedGroup) return;
         loadPinned({ key: viewKey, scope });
-    }, [user, showPinnedGroup, viewKey, scope, loadPinned, view.pinnedLoadedAt]);
+    }, [showPinnedGroup, viewKey, scope, loadPinned, view.pinnedLoadedAt]);
 
     // Debounced search
     useEffect(() => {
@@ -182,14 +181,13 @@ export function useThreadHistory({ filter = null, onFilterUnavailable }: UseThre
 
     /** Reloads the current view from the server, ignoring its freshness. */
     const reload = useCallback(() => {
-        if (!user) return;
         if (filter) {
             loadByItem({ key: viewKey, filter, force: true });
             return;
         }
         loadPage({ key: viewKey, query: activeQuery, scope, includeOtherCount: scope !== undefined, force: true });
         if (showPinnedGroup) loadPinned({ key: viewKey, scope, force: true });
-    }, [user, filter, viewKey, activeQuery, scope, showPinnedGroup, loadPage, loadByItem, loadPinned]);
+    }, [filter, viewKey, activeQuery, scope, showPinnedGroup, loadPage, loadByItem, loadPinned]);
 
     useChatReconnect(reload, !!view.error);
 
@@ -239,12 +237,11 @@ export function useThreadHistory({ filter = null, onFilterUnavailable }: UseThre
     );
 
     const selectThread = useCallback(async (thread: ThreadData): Promise<boolean> => {
-        if (!user) return false;
         if (thread.id === currentThreadId) return true;
         try {
             return await loadThread({
                 window: surfaceWindow,
-                user_id: user.id,
+                user_id: userId,
                 threadId: thread.id,
                 threadName: thread.name,
                 threadIdentity: {
@@ -256,7 +253,7 @@ export function useThreadHistory({ filter = null, onFilterUnavailable }: UseThre
             console.error('Error loading thread:', error);
             return false;
         }
-    }, [user, currentThreadId, loadThread, surfaceWindow]);
+    }, [userId, currentThreadId, loadThread, surfaceWindow]);
 
     // The store owns confirmation/reconciliation and the one-toggle-at-a-time
     // guard, so this is just the call.

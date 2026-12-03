@@ -1,8 +1,6 @@
 import React from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { currentThreadIdAtom, currentThreadNameAtom } from '@beaver/agent-core/run-state/atoms';
-import { isAuthenticatedAtom } from '../../atoms/auth';
-import { localModeEnabledAtom } from '../../atoms/localMode';
 import { toggleWindowNavAtom, windowNavCollapsedAtom } from '../../atoms/windowLayout';
 import { SidebarLeftIcon } from '../icons/icons';
 import IconButton from '@beaver/agent-ui/primitives/IconButton';
@@ -37,8 +35,6 @@ const WindowHeader: React.FC<WindowHeaderProps> = ({ showChat, navForceCollapsed
     // Kept current by the thread projection on every store snapshot, so a
     // rename lands here without another subscription.
     const threadName = useAtomValue(currentThreadNameAtom);
-    const isAuthenticated = useAtomValue(isAuthenticatedAtom);
-    const localMode = useAtomValue(localModeEnabledAtom);
 
     const title = threadId ? (threadName || 'Unnamed conversation') : 'New chat';
     const toggleLabel = navForceCollapsed
@@ -79,11 +75,9 @@ const WindowHeader: React.FC<WindowHeaderProps> = ({ showChat, navForceCollapsed
                 )}
             </div>
 
-            {(isAuthenticated || localMode) && (
-                <div className="beaver-window-header-trail">
-                    <HeaderTrailingActions />
-                </div>
-            )}
+            <div className="beaver-window-header-trail">
+                <HeaderTrailingActions />
+            </div>
         </header>
     );
 };

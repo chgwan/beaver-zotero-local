@@ -2,7 +2,7 @@ import type {
     ThreadModel,
     ThreadRunMatch,
     ZoteroInstanceRef,
-} from "@beaver/agent-core/transport/threadService";
+} from "@beaver/agent-core/types/threads";
 import type { ThreadData } from "./types";
 import { parseAwaitingInput } from "./awaitingInput";
 
@@ -38,6 +38,27 @@ export function threadModelToThreadData(thread: ThreadDataSource): ThreadData {
         isPinned: thread.starred ?? false,
         agentName: thread.agent_name ?? null,
         awaitingInput: parseAwaitingInput(thread.awaiting_input),
+    };
+}
+
+/**
+ * Maps a UI/SQLite `ThreadData` record back to `ThreadModel` (snake_case shape)
+ * for callers that still read `ThreadModel` fields from `getThread`.
+ */
+export function threadDataToThreadModel(thread: ThreadData): ThreadModel {
+    return {
+        id: thread.id,
+        user_id: "local",
+        name: thread.name,
+        starred: thread.isPinned,
+        created_at: thread.createdAt,
+        updated_at: thread.updatedAt,
+        zotero_user_id: thread.zoteroUserId ?? null,
+        zotero_local_id: thread.zoteroLocalId ?? null,
+        agent_name: thread.agentName ?? null,
+        awaiting_input: thread.awaitingInput
+            ? { ...thread.awaitingInput }
+            : null,
     };
 }
 

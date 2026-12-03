@@ -43,24 +43,10 @@ export const syncingItemFilterAsync = async (item: Zotero.Item | false, collecti
 
 
 
-export async function wasItemAddedBeforeLastSync(item: Zotero.Item, syncWithZotero: boolean, userID: string): Promise<boolean> {
-    let syncLog = null;
-    if (syncWithZotero) {
-        syncLog = await Zotero.Beaver.db.getSyncLogWithHighestVersion(userID, item.libraryID);
-    } else {
-        syncLog = await Zotero.Beaver.db.getSyncLogWithMostRecentDate(userID, item.libraryID);
-    }
-
-    if (!syncLog) {
-        return false;
-    }
-
-    const lastSyncDate = syncLog.library_date_modified;
-    const itemDateAdded = item.dateAdded;
-    const lastSyncDateSQL = Zotero.Date.isISODate(lastSyncDate) 
-        ? Zotero.Date.isoToSQL(lastSyncDate) 
-        : lastSyncDate;
-    
-    // Item was added before the last sync
-    return itemDateAdded <= lastSyncDateSQL;
+export async function wasItemAddedBeforeLastSync(
+    _item: Zotero.Item,
+    _syncWithZotero: boolean,
+    _userID: string,
+): Promise<boolean> {
+    return false;
 }

@@ -370,3 +370,18 @@ export type {
     ContentInfoStatus,
     ContentKind,
 } from "../extract/document/shared/contentKinds";
+
+/** Metadata search result shape returned by Zotero serializers and search views. */
+export interface ItemSearchResult {
+    id: string;
+    library_id: number;
+    zotero_key: string;
+    library_ref?: string;
+    item_type: string;
+    deleted: boolean;
+    title?: string;
+    year?: number;
+    formatted_citation?: string;
+    rank?: number;
+    similarity?: number;
+}

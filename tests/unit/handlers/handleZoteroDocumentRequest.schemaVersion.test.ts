@@ -145,7 +145,6 @@ function request(overrides: Record<string, unknown> = {}) {
 describe('handleZoteroDocumentRequest schema_version', () => {
     let cache: DocumentCache;
     let storage: Record<(typeof CACHE_STORAGE_METHODS)[number], ReturnType<typeof vi.fn>>;
-    let recordAttachmentReadingOutcome: ReturnType<typeof vi.fn>;
 
     beforeEach(() => {
         vi.clearAllMocks();
@@ -164,11 +163,9 @@ describe('handleZoteroDocumentRequest schema_version', () => {
         for (const method of CACHE_STORAGE_METHODS) {
             storage[method] = vi.spyOn(cache as any, method).mockResolvedValue(null) as any;
         }
-        recordAttachmentReadingOutcome = vi.fn();
         (globalThis as any).Zotero.Beaver = {
             data: { env: 'test' },
             documentCache: cache,
-            db: { recordAttachmentReadingOutcome },
             libraryScopeInitialized: true,
             searchableLibraryIds: [1],
         };
@@ -196,7 +193,6 @@ describe('handleZoteroDocumentRequest schema_version', () => {
         for (const method of CACHE_STORAGE_METHODS) {
             expect(storage[method], method).not.toHaveBeenCalled();
         }
-        expect(recordAttachmentReadingOutcome).not.toHaveBeenCalled();
     });
 
     it('serves the pre-serialized websocket response in the requested version', async () => {
@@ -240,7 +236,6 @@ describe('handleZoteroDocumentRequest schema_version', () => {
 
         expect(response.error_code).toBe('encrypted');
         expect(storage.putErrorMetadata).not.toHaveBeenCalled();
-        expect(recordAttachmentReadingOutcome).not.toHaveBeenCalled();
     });
 
     it('treats the current version like an unversioned request', async () => {
@@ -250,7 +245,6 @@ describe('handleZoteroDocumentRequest schema_version', () => {
         expect(response.error_code).toBeUndefined();
         expect(storage.getMetadata).toHaveBeenCalled();
         expect(storage.getOrCreateResult).toHaveBeenCalled();
-        expect(recordAttachmentReadingOutcome).toHaveBeenCalled();
     });
 
     it('rejects a version the plugin cannot produce', async () => {

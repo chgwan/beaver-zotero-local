@@ -5,18 +5,9 @@ import { createStore, Provider } from 'jotai';
 import { afterEach, expect, it, vi } from 'vitest';
 import LocalDocumentCacheRow from '../../../react/components/preferences/LocalDocumentCacheRow';
 
-const { clearCache, access } = vi.hoisted(() => ({
-    clearCache: vi.fn().mockResolvedValue(undefined),
-    access: { ocr: false, search: false },
+const { clearCache } = vi.hoisted(() => ({
+    clearCache: vi.fn().mockResolvedValue({ metadataRows: 0, payloadRows: 0 }),
 }));
-vi.mock('../../../src/services/backgroundProcessing/resetLocalState', () => ({ clearDocumentCache: clearCache }));
-vi.mock('../../../react/atoms/profile', async () => {
-    const { atom } = await import('jotai');
-    return {
-        hasOcrAccessAtom: atom(() => access.ocr),
-        hasSearchIndexAccessAtom: atom(() => access.search),
-    };
-});
 vi.mock('../../../react/runtime/SurfaceWindowContext', () => ({ useSurfaceWindow: () => globalThis.window }));
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -31,10 +22,9 @@ let previousBeaver: any;
 let previousPrompt: any;
 const confirm = vi.fn(() => 0);
 const getStats = vi.fn(async () => stats);
+const runMaintenance = vi.fn(async (work: () => Promise<void>) => { await work(); });
 afterEach(() => {
     vi.clearAllMocks();
-    access.ocr = false;
-    access.search = false;
     (Zotero as any).Beaver = previousBeaver;
     (Zotero as any).Prompt = previousPrompt;
 });
@@ -42,7 +32,7 @@ afterEach(() => {
 async function render(check: (container: HTMLDivElement) => Promise<void> | void) {
     previousBeaver = Zotero.Beaver;
     previousPrompt = (Zotero as any).Prompt;
-    (Zotero as any).Beaver = { documentCache: { getStats } };
+    (Zotero as any).Beaver = { documentCache: { getStats, runMaintenance, clearAll: clearCache } };
     (Zotero as any).Prompt = { confirm, BUTTON_TITLE_CANCEL: 'cancel' };
     const container = document.createElement('div');
     const root = createRoot(container);
@@ -69,6 +59,7 @@ it('shows the cache size and clears it after confirmation, then re-reads the siz
         expect((confirm.mock.calls[0][0] as any).text).toContain('Clear extracted text from 2 documents (1.0 MB)');
         expect((confirm.mock.calls[0][0] as any).text).not.toContain('even above the cache budget');
         expect((confirm.mock.calls[0][0] as any).text).not.toContain('Scanned files');
+        expect(runMaintenance).toHaveBeenCalledOnce();
         expect(clearCache).toHaveBeenCalledWith();
         expect(getStats).toHaveBeenCalledTimes(2);
         expect(container.textContent).toContain('0 documents (0 MB)');
@@ -85,14 +76,12 @@ it('does nothing when the confirmation is cancelled', async () => {
     });
 });
 
-it('explains retained OCR and unchanged server membership', async () => {
-    access.ocr = true;
-    access.search = true;
+it('explains retained OCR without referencing cloud search index', async () => {
     await render(async (container) => {
         await act(async () => clearButton(container).click());
         const text = (confirm.mock.calls[0][0] as any).text as string;
-        expect(text).toContain('Prepared OCR text is retained, including after cloud access ends.');
-        expect(text).toContain('Your full-text search index is not affected.');
+        expect(text).toContain('Prepared OCR text is retained.');
+        expect(text).not.toContain('full-text search index');
     });
 });
 

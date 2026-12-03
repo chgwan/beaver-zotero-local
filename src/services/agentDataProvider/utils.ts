@@ -283,37 +283,11 @@ export async function getAttachmentFileStatusLightweight(
  * @returns Map from libraryId to lastSyncDateSQL (null means no sync log found)
  */
 export async function prefetchSyncDates(
-    libraryIds: number[],
-    syncWithZotero: any,
-    userId: string | null
+    _libraryIds: number[],
+    _syncWithZotero: any,
+    _userId: string | null
 ): Promise<Map<number, string | null>> {
-    const cache = new Map<number, string | null>();
-    if (!userId) return cache;
-
-    const uniqueLibraryIds = [...new Set(libraryIds)];
-
-    await Promise.all(uniqueLibraryIds.map(async (libraryId) => {
-        try {
-            const syncLog = syncWithZotero
-                ? await Zotero.Beaver.db.getSyncLogWithHighestVersion(userId, libraryId)
-                : await Zotero.Beaver.db.getSyncLogWithMostRecentDate(userId, libraryId);
-
-            if (!syncLog) {
-                cache.set(libraryId, null);
-            } else {
-                const lastSyncDate = syncLog.library_date_modified;
-                const lastSyncDateSQL = Zotero.Date.isISODate(lastSyncDate)
-                    ? Zotero.Date.isoToSQL(lastSyncDate)
-                    : lastSyncDate;
-                cache.set(libraryId, lastSyncDateSQL);
-            }
-        } catch (e) {
-            // Don't cache errors — let computeItemStatus fall back to per-item query,
-            // which will also fail and correctly set isPendingSync = null (unknown).
-        }
-    }));
-
-    return cache;
+    return new Map();
 }
 
 /**

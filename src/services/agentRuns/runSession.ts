@@ -15,7 +15,7 @@
  */
 
 import { atom, type createStore, type Getter } from 'jotai/vanilla';
-import type { AgentService } from '@beaver/agent-core/transport/agentService';
+import type { AgentRunTransport } from '@beaver/agent-core/types/threads';
 import {
     createStreamActivityTracker,
     streamQuietAtom,
@@ -109,7 +109,7 @@ export class RunSession {
     constructor(
         /** The session's private store: the authority for its chat state (`sessionStateAtoms`). */
         readonly store: Store,
-        readonly agentService: AgentService,
+        readonly agentService: AgentRunTransport,
         readonly host: RunHost,
     ) {
         this.streamActivity = createStreamActivityTracker({

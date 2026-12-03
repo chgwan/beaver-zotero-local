@@ -9,21 +9,17 @@ const {
     closeMock,
     connectMock,
     isConnectedMock,
-    reportConnectionFailureMock,
     saveInterruptedThreadMock,
     sendParkMock,
-} = vi.hoisted(() => ({
-    cancelMock: vi.fn().mockResolvedValue(undefined),
-    closeMock: vi.fn(),
-    connectMock: vi.fn(),
-    isConnectedMock: vi.fn(() => true),
-    reportConnectionFailureMock: vi.fn().mockResolvedValue(undefined),
-    saveInterruptedThreadMock: vi.fn(),
-    sendParkMock: vi.fn(() => true),
-}));
-
-vi.mock('@beaver/agent-core/transport/agentService', () => ({
-    agentService: {
+    mockAgentService,
+} = vi.hoisted(() => {
+    const cancelMock = vi.fn().mockResolvedValue(undefined);
+    const closeMock = vi.fn();
+    const connectMock = vi.fn();
+    const isConnectedMock = vi.fn(() => true);
+    const saveInterruptedThreadMock = vi.fn();
+    const sendParkMock = vi.fn(() => true);
+    const mockAgentService = {
         cancel: cancelMock,
         close: closeMock,
         connect: connectMock,
@@ -33,15 +29,21 @@ vi.mock('@beaver/agent-core/transport/agentService', () => ({
         leaveRun: () => false,
         isReattaching: () => false,
         sendPark: sendParkMock,
-    },
-    AgentConnectionError: class AgentConnectionError extends Error {
-        evidence: any;
-        constructor(message: string, evidence: any) {
-            super(message);
-            this.name = 'AgentConnectionError';
-            this.evidence = evidence;
-        }
-    },
+    } as any;
+    return {
+        cancelMock,
+        closeMock,
+        connectMock,
+        isConnectedMock,
+        saveInterruptedThreadMock,
+        sendParkMock,
+        mockAgentService,
+    };
+});
+
+vi.mock('../../../react/runtime/localAgentService', () => ({
+    localAgentService: mockAgentService,
+    activeAgentService: () => mockAgentService,
 }));
 vi.mock('@beaver/agent-core/transport/clientIdentity', () => ({
     resolveClientIdentity: vi.fn(() => ({
@@ -51,7 +53,7 @@ vi.mock('@beaver/agent-core/transport/clientIdentity', () => ({
     })),
 }));
 vi.mock('@beaver/agent-core/transport/clients/diagnosticsService', () => ({
-    reportConnectionFailure: reportConnectionFailureMock,
+    reportConnectionFailure: vi.fn(),
 }));
 vi.mock('../../../react/atoms/applicationState', () => ({
     getApplicationStateProvider: vi.fn(() => async () => ({})),
@@ -59,9 +61,6 @@ vi.mock('../../../react/atoms/applicationState', () => ({
 vi.mock('../../../src/services/systemNotifications', () => ({
     notifyRunComplete: vi.fn(),
     notifyUserQuestion: vi.fn(),
-}));
-vi.mock('@beaver/agent-core/transport/supabaseClient', () => ({
-    supabase: { auth: { getSession: vi.fn(), refreshSession: vi.fn() } },
 }));
 vi.mock('../../../src/beaver-extract', () => ({ prewarmMuPDFWorker: vi.fn() }));
 vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
@@ -77,14 +76,12 @@ import {
     wsReconnectingAtom,
 } from '@beaver/agent-core/run-state/atoms';
 import { pendingQuestionsAtom } from '@beaver/agent-core/run-state/pendingQuestions';
-import { pendingCreditConfirmationsAtom } from '@beaver/agent-core/run-state/pendingCreditConfirmations';
 import type { AgentRun } from '@beaver/agent-core/agents/types';
 import { pendingApprovalsAtom } from '../../../react/agents/agentActions';
 import { runApprovalPolicyAtom } from '../../../src/services/agentRuns/runApprovalPolicy';
 import { store } from '../../../react/store';
 import { jobWaitAtom } from '../../../src/services/agentRuns/jobWait';
-import { sessionAtom } from '../../../react/atoms/auth';
-import { AgentConnectionError } from '@beaver/agent-core/transport/agentService';
+import { LOCAL_USER_ID } from '../../../react/atoms/localMode';
 import {
     abandonActiveRunLocallyAtom,
     clearClientShutDownLatch,
@@ -113,7 +110,6 @@ function makeRun(overrides: Partial<AgentRun> = {}): AgentRun {
 function stagePendingCards() {
     chatStore().set(pendingApprovalsAtom, new Map([['action-1', {} as any]]));
     chatStore().set(pendingQuestionsAtom, new Map([['question-1', {} as any]]));
-    chatStore().set(pendingCreditConfirmationsAtom, new Map([['confirm-1', {} as any]]));
     chatStore().set(approvalResponseIntentsAtom, new Map([['action-1', true]]));
     chatStore().set(runApprovalPolicyAtom, {
         runId: 'run-1',
@@ -127,7 +123,6 @@ function pendingCardState() {
     return {
         approvals: store.get(pendingApprovalsAtom).size,
         questions: store.get(pendingQuestionsAtom).size,
-        creditConfirmations: store.get(pendingCreditConfirmationsAtom).size,
         responseIntents: store.get(approvalResponseIntentsAtom).size,
         approvalPolicyRunId: policy.runId,
         fullAccess: policy.fullAccess,
@@ -135,22 +130,9 @@ function pendingCardState() {
     };
 }
 
-/** Abrupt drop before handshake; the connect loop retries this. */
-const PRE_READY_DROP = {
-    stage: 'opening',
-    closeCode: 1006,
-    closeReason: '',
-    wasClean: false,
-    socketOpened: false,
-    readyReceived: false,
-    timedOut: false,
-    navigatorOnline: true,
-} as any;
-
 const NO_PENDING_CARDS = {
     approvals: 0,
     questions: 0,
-    creditConfirmations: 0,
     responseIntents: 0,
     approvalPolicyRunId: null,
     fullAccess: false,
@@ -248,28 +230,6 @@ describe('closing the connection from the stop button', () => {
         expect(store.get(isWSReadyAtom)).toBe(false);
     });
 
-    it('shows the stopped answer\'s sources as linking until the backend ends the run', async () => {
-        let endRun!: () => void;
-        cancelMock.mockReturnValueOnce(new Promise<void>((resolve) => { endRun = resolve; }));
-        chatStore().set(activeRunAtom, makeRun({
-            model_messages: [{
-                kind: 'response',
-                parts: [{ part_kind: 'text', content: 'A claim. <citation id="web-ABC"/>' }],
-            }],
-        } as Partial<AgentRun>));
-
-        const stopping = store.set(closeWSConnectionAtom);
-        await vi.waitFor(() => expect(cancelMock).toHaveBeenCalled());
-
-        // The socket stays open until the backend has ended the run.
-        expect(cancelMock).toHaveBeenCalledWith(expect.any(Number), { closeOnEnd: true });
-        expect(store.get(streamingDoneRunIdsAtom).has('run-1')).toBe(true);
-
-        endRun();
-        await stopping;
-        expect(store.get(streamingDoneRunIdsAtom).has('run-1')).toBe(false);
-    });
-
     it('does not show sources linking for a stopped answer without citations', async () => {
         chatStore().set(activeRunAtom, makeRun({
             model_messages: [{ kind: 'response', parts: [{ part_kind: 'text', content: 'No sources here.' }] }],
@@ -355,7 +315,6 @@ describe('closing the connection because the client is going away', () => {
         connectMock.mockImplementation(
             () => new Promise<void>((resolve) => { releaseConnect = resolve; }),
         );
-        store.set(sessionAtom, { user: { id: 'user-1' } } as any);
         const sending = store.set(sendWSMessageAtom, 'hello');
 
         return Promise.resolve().then(async () => {
@@ -372,40 +331,11 @@ describe('closing the connection because the client is going away', () => {
         });
     });
 
-    it('stops a retry loop that is only waiting out its backoff', async () => {
-        isConnectedMock.mockReturnValue(false);
-        connectMock.mockImplementation(async (_request: unknown, callbacks: any) => {
-            callbacks.onClose?.(1006, '', false, PRE_READY_DROP);
-            throw new AgentConnectionError('closed before ready', PRE_READY_DROP);
-        });
-        store.set(sessionAtom, { user: { id: 'user-1' } } as any);
-        chatStore().set(wsReconnectingAtom, null);
-        const sending = store.set(sendWSMessageAtom, 'hello');
-
-        // First attempt fails immediately, leaving the loop asleep in its
-        // backoff with the next attempt already announced. Count the attempts
-        // made rather than assuming the backoff outlasts this line.
-        await new Promise((r) => setTimeout(r, 10));
-        expect(store.get(wsReconnectingAtom)).not.toBeNull();
-        const attemptsBeforeShutdown = connectMock.mock.calls.length;
-
-        store.set(closeWSConnectionForShutdownAtom, 'Beaver plugin shutting down');
-        await sending;
-
-        // No further attempt after the shutdown.
-        expect(connectMock).toHaveBeenCalledTimes(attemptsBeforeShutdown);
-        expect(closeMock).toHaveBeenCalledWith(1000, 'Beaver plugin shutting down');
-        expect(store.get(activeRunAtom)).toBeNull();
-        expect(store.get(isWSChatPendingAtom)).toBe(false);
-        expect(store.get(wsReconnectingAtom)).toBeNull();
-    });
-
     it('reports nothing when the close reaches a run still in flight', async () => {
         let closeCallbacks: any = null;
         connectMock.mockImplementation(async (_request: unknown, callbacks: any) => {
             closeCallbacks = callbacks;
         });
-        store.set(sessionAtom, { user: { id: 'user-1' } } as any);
         chatStore().set(wsErrorAtom, null);
         await store.set(sendWSMessageAtom, 'hello');
         expect(closeCallbacks).not.toBeNull();
@@ -425,7 +355,6 @@ describe('closing the connection because the client is going away', () => {
         expect(closeMock).toHaveBeenCalledExactlyOnceWith(1000, 'Main window closed');
         expect(notified).toBe(1);
         expect(store.get(wsErrorAtom)).toBeNull();
-        expect(reportConnectionFailureMock).not.toHaveBeenCalled();
         // Archived, not just dropped: `onClose` only clears completed runs.
         expect(store.get(activeRunAtom)).toBeNull();
         expect(store.get(threadRunsAtom)).toEqual([
@@ -447,10 +376,9 @@ describe('remembering the chat a shutdown interrupted', () => {
         chatStore().set(threadRunsAtom, []);
         chatStore().set(currentThreadIdAtom, null);
         chatStore().set(currentThreadNameAtom, null);
-        store.set(sessionAtom, { access_token: 'token', user: { id: 'user-1' } } as any);
     });
 
-    it('records the open thread, its name, and the account', () => {
+    it('records the open thread, its name, and the local user', () => {
         chatStore().set(activeRunAtom, makeRun());
         chatStore().set(currentThreadIdAtom, 'thread-1');
         chatStore().set(currentThreadNameAtom, 'Protein folding');
@@ -459,24 +387,10 @@ describe('remembering the chat a shutdown interrupted', () => {
 
         expect(saveInterruptedThreadMock).toHaveBeenCalledExactlyOnceWith({
             threadId: 'thread-1',
-            userId: 'user-1',
+            userId: LOCAL_USER_ID,
             threadName: 'Protein folding',
             runId: 'run-1',
         });
-    });
-
-    it('does not record a run it parked: its card is waiting in the chat', () => {
-        chatStore().set(activeRunAtom, makeRun());
-        chatStore().set(currentThreadIdAtom, 'thread-1');
-        chatStore().set(pendingApprovalsAtom, new Map([['action-1', {
-            actionId: 'action-1', toolcallId: 'call-1', actionType: 'edit_metadata', actionData: {},
-        } as any]]));
-
-        store.set(closeWSConnectionForShutdownAtom, 'Zotero quitting', REMEMBER);
-
-        expect(sendParkMock).toHaveBeenCalledWith('run-1');
-        expect(saveInterruptedThreadMock).not.toHaveBeenCalled();
-        chatStore().set(pendingApprovalsAtom, new Map());
     });
 
     it('falls back to the run\'s thread when the store has no current thread', () => {
@@ -486,7 +400,7 @@ describe('remembering the chat a shutdown interrupted', () => {
 
         expect(saveInterruptedThreadMock).toHaveBeenCalledExactlyOnceWith({
             threadId: 'thread-from-run',
-            userId: 'user-1',
+            userId: LOCAL_USER_ID,
             threadName: null,
             runId: 'run-1',
         });
@@ -522,18 +436,8 @@ describe('remembering the chat a shutdown interrupted', () => {
         expect(saveInterruptedThreadMock).not.toHaveBeenCalled();
     });
 
-    it('records nothing before the backend has assigned a thread id', () => {
+    it('records nothing before a thread id has been assigned', () => {
         chatStore().set(activeRunAtom, makeRun({ thread_id: undefined as any }));
-
-        store.set(closeWSConnectionForShutdownAtom, 'Zotero quitting', REMEMBER);
-
-        expect(saveInterruptedThreadMock).not.toHaveBeenCalled();
-    });
-
-    it('records nothing it could not attribute to an account', () => {
-        store.set(sessionAtom, null);
-        chatStore().set(activeRunAtom, makeRun());
-        chatStore().set(currentThreadIdAtom, 'thread-1');
 
         store.set(closeWSConnectionForShutdownAtom, 'Zotero quitting', REMEMBER);
 
@@ -574,7 +478,6 @@ describe('after the client has been told to go away', () => {
     it('does not connect for a run that was still being prepared', async () => {
         isConnectedMock.mockReturnValue(false);
         connectMock.mockResolvedValue(undefined);
-        store.set(sessionAtom, { user: { id: 'user-1' } } as any);
 
         store.set(closeWSConnectionForShutdownAtom, 'Beaver plugin shutting down');
         expect(closeMock).not.toHaveBeenCalled();

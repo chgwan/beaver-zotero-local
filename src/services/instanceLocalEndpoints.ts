@@ -1,6 +1,6 @@
 import { ProviderConnection } from '@beaver/agent-core/transport/providerConnection';
 import { createZoteroDataProvider } from './zoteroDataProvider';
-import type { InstanceAccount } from './instanceAccount';
+import type { LocalInstanceOwner } from './libraryScope';
 import type { InstancePreferences } from './instancePreferences';
 import { getPref } from '../utils/prefs';
 import { registerEndpoints } from './localEndpoints/http';
@@ -15,14 +15,12 @@ export class InstanceLocalEndpoints {
     private releases: Array<() => void> = [];
     private http?: () => void;
     private mcp?: () => void;
-    private wake?: () => void;
-    private wakeKey = '';
     private mcpKey = '';
     private generation = -1;
     private scope: number[] = [];
     private disposed = false;
 
-    start(account: InstanceAccount, preferences: InstancePreferences): void {
+    start(account: LocalInstanceOwner, preferences: InstancePreferences): void {
         if (this.releases.length || this.disposed) return;
         const reconcile = () => {
             const snapshot = account.getSnapshot();
@@ -40,21 +38,6 @@ export class InstanceLocalEndpoints {
                 this.mcp?.(); this.mcp = undefined; this.mcpKey = mcpKey;
                 if (mcpKey) this.mcp = registerMcpServer(mcpKey === 'true');
             }
-            const wakeKey = snapshot.session && snapshot.data && snapshot.scopeReady && getPref('dataProviderEnabled')
-                ? `${snapshot.generation}:${snapshot.session.user.id}` : '';
-            if (wakeKey !== this.wakeKey) {
-                this.wake?.(); this.wake = undefined;
-                this.provider.close(1000, 'Provider eligibility changed');
-                this.wakeKey = wakeKey;
-                if (wakeKey) {
-                    const generation = snapshot.generation;
-                    this.wake = account.realtime.subscribe('provider-wake', snapshot.session!.user.id, message => {
-                        if (this.disposed || this.wakeKey !== wakeKey || account.getGeneration() !== generation) return;
-                        this.provider.connect({ wakeId: message.payload?.wake_id, wakeInstanceId: message.payload?.instance_id })
-                            .catch(error => Zotero.logError(error));
-                    });
-                }
-            }
         };
         this.releases.push(preferences.subscribe(reconcile), account.subscribe(reconcile));
     }
@@ -63,7 +46,7 @@ export class InstanceLocalEndpoints {
         if (this.disposed) return;
         this.disposed = true;
         for (const release of this.releases.splice(0)) release();
-        this.wake?.(); this.http?.(); this.mcp?.();
+        this.http?.(); this.mcp?.();
         this.provider.close(1000, 'Plugin shutdown');
     }
 }

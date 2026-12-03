@@ -2,11 +2,10 @@ import { atom, type Atom, type Getter, type Setter } from 'jotai';
 import { selectAtom } from 'jotai/utils';
 import { logger } from '@beaver/agent-core/platform/logger';
 import { isLibraryReferencePortable, resolveItemReference, resolveLibraryRef } from '../../src/utils/libraryIdentity';
-import { checkLibraryExcluded, getLibraryRevocations } from '../../src/services/agentDataProvider/utils';
-import { agentActionsService, AckActionLink } from '@beaver/agent-core/transport/clients/agentActionsService';
-import { assertCredentialGeneration, getCredentialGeneration } from '@beaver/agent-core/transport/credentials';
+import { checkLibraryExcluded } from '../../src/services/agentDataProvider/utils';
+import { getCredentialGeneration } from '../utils/credentialGeneration';
 import type { ZoteroItemReference } from '@beaver/agent-core/types/zotero';
-import type { ActionStatus } from '@beaver/agent-core/types/agentActions/base';
+import type { AckActionLink, AckActionsResponse, ActionStatus } from '@beaver/agent-core/types/agentActions/base';
 import type { ExecutedAction, WSUndeliveredActionsInfo } from '@beaver/agent-core/protocol/agentProtocol';
 import type { PendingApproval } from '@beaver/agent-core/run-state/pendingApprovals';
 import {
@@ -29,7 +28,6 @@ import { activeRunAtom, threadRunsAtom } from '@beaver/agent-core/run-state/atom
 import { getPendingApprovalIdsCoveredByFullAccess } from '../../src/services/agentRuns/runApprovalPolicy';
 import { pendingApprovalsAtom } from '../../src/services/agentRuns/pendingApprovals';
 import { findPendingApprovalForToolcall } from '../components/agentRuns/editNoteShared';
-import { markExternalReferenceImportedAtom } from '../atoms/externalReferences';
 
 export * from '@beaver/agent-core/agents/agentActionTypes';
 // The approvals are run session state; window code reaches them here.
@@ -429,39 +427,12 @@ export function hasLiveResult(action: Pick<AgentAction, 'status' | 'result_data'
         && !isUnconfirmedAction(action as AgentAction);
 }
 
-/** Show actions the way the server has them. */
-function showServerStates(
-    set: Setter,
-    states: Array<{
-        action_id: string;
-        status: ActionStatus;
-        result_data?: Record<string, any> | null;
-        error_message?: string | null;
-        error_details?: Record<string, any> | null;
-    }>,
-): void {
-    if (states.length === 0) return;
-    set(updateAgentActionsAtom, states.map((state) => ({
-        id: state.action_id,
-        status: state.status,
-        result_data: state.result_data ?? undefined,
-        error_message: state.error_message ?? undefined,
-        error_details: state.error_details ?? undefined,
-    })));
-}
-
 /**
- * Acknowledge a user's apply with its result data, in UI state and on the
- * backend.
- *
- * Sent with `onlyUnapplied`, so the server keeps the result of an action
- * already applied elsewhere (another window or device) instead of replacing
- * it. Each action it left alone is then shown the way the server has it.
+ * Acknowledge a user's apply with its result data in local UI state.
  */
 export const ackAgentActionsAtom = atom(
     null,
-    async (_, set, runId: string, actionResultData: AckActionLink[]) => {
-        // Frontend: Update UI state
+    async (_, set, runId: string, actionResultData: AckActionLink[]): Promise<AckActionsResponse> => {
         set(threadAgentActionsAtom, (prev: AgentAction[]) => {
             const actionIds = actionResultData.map((result) => result.action_id);
             return prev.map((action) =>
@@ -478,103 +449,26 @@ export const ackAgentActionsAtom = atom(
             );
         });
 
-        // Backend: Acknowledge actions
-        const response = await agentActionsService.acknowledgeActions(
-            runId,
-            actionResultData,
-            { onlyUnapplied: true },
-        );
-        if (!response.success) {
-            logger(`ackAgentActionsAtom: failed to acknowledge actions for run ${runId}: ${response.errors.map((error) => error.detail).join(', ')}`, 1);
-            return;
-        }
-        const skipped = response.skipped ?? [];
-        if (skipped.length > 0) {
-            // The write in Zotero went through, but the server already had a
-            // result for these actions: its record is the one undo reads.
-            for (const entry of skipped) {
-                logger(`ackAgentActionsAtom: action ${entry.action_id} was not recorded; the server has it as ${entry.status ?? 'missing'}`, 1);
-            }
-            showServerStates(set, skipped.flatMap((entry) => entry.status ? [{ ...entry, status: entry.status }] : []));
-        }
-        return response;
+        return {
+            success: true,
+            run_id: runId,
+            updated: actionResultData.length,
+            errors: [],
+        };
     }
 );
 
 /**
- * The actions still free to apply, by the server's current record. One that
- * was applied elsewhere since this window loaded it (another window or
- * device) is left out and shown the way the server has it, so applying from a
- * stale view does not write the change a second time.
- *
- * A failed read keeps every action: the acknowledgement's own guard still
- * keeps the server's record intact.
+ * In local-only mode, all actions are applied in this client's local state,
+ * so there is no remote state to exclude.
  */
 export const withoutActionsAppliedElsewhereAtom = atom(
     null,
-    async (_, set, runId: string, actions: AgentAction[]): Promise<AgentAction[]> => {
-        if (actions.length === 0) return actions;
-        let serverActions: Awaited<ReturnType<typeof agentActionsService.getActionsForRun>>;
-        try {
-            serverActions = await agentActionsService.getActionsForRun(runId);
-        } catch (error) {
-            logger(`withoutActionsAppliedElsewhereAtom: could not read run ${runId}: ${error}`, 1);
-            return actions;
-        }
-        const byId = new Map(serverActions.map((serverAction) => [String(serverAction.id), serverAction]));
-        const appliedElsewhere = actions.flatMap((action) => {
-            const serverAction = byId.get(action.id);
-            if (!serverAction || !hasLiveResult(serverAction as Pick<AgentAction, 'status' | 'result_data' | 'error_details'>)) return [];
-            return [{ action, serverAction }];
-        });
-        if (appliedElsewhere.length === 0) return actions;
-        for (const { action, serverAction } of appliedElsewhere) {
-            logger(`withoutActionsAppliedElsewhereAtom: action ${action.id} is already ${serverAction.status} on the server; not applying it again`, 1);
-        }
-        showServerStates(set, appliedElsewhere.map(({ action, serverAction }) => ({
-            action_id: action.id,
-            status: serverAction.status as ActionStatus,
-            result_data: serverAction.result_data,
-            error_message: serverAction.error_message,
-            error_details: serverAction.error_details,
-        })));
-        // An imported reference also shows as in the library wherever it is
-        // listed, so no other button offers to import it again.
-        for (const { action, serverAction } of appliedElsewhere) {
-            const externalId = itemActionExternalId(action);
-            const result = serverAction.result_data;
-            if (externalId && typeof result?.zotero_key === 'string') {
-                set(markExternalReferenceImportedAtom, externalId, {
-                    library_id: result.library_id,
-                    zotero_key: result.zotero_key,
-                    library_ref: result.library_ref,
-                });
-            }
-        }
-        const skippedIds = new Set(appliedElsewhere.map(({ action }) => action.id));
-        return actions.filter((action) => !skippedIds.has(action.id));
-    }
+    async (_, _set, _runId: string, actions: AgentAction[]): Promise<AgentAction[]> => actions
 );
 
 /**
- * Delays before re-sending an acknowledgement that did not reach the backend;
- * the last one repeats.
- */
-const UNDELIVERED_ACK_RETRY_MS = [2_000, 5_000, 15_000, 30_000];
-
-/**
- * How long to keep re-sending one. A load of the thread re-sends at once, so
- * this only bounds an acknowledgement the backend keeps failing.
- */
-const UNDELIVERED_ACK_GIVE_UP_MS = 30 * 60_000;
-
-/** Bound on one acknowledgement, so a stalled request still reaches its retry. */
-const UNDELIVERED_ACK_TIMEOUT_MS = 20_000;
-
-/**
- * An action this window applied whose result the server has not recorded:
- * the run's connection was lost before the result reached it, and the
- * acknowledgement has not landed yet.
+ * An action this window applied whose result was delivered out-of-band.
  */
 interface UnrecordedResult {
     runId: string;
@@ -583,57 +477,15 @@ interface UnrecordedResult {
     executed?: ExecutedAction;
     /** Credential generation of the account that ran it. */
     generation: number;
-    /** `getLibraryRevocations()` when its run started. */
-    revocations: number | null;
-    /**
-     * The server said it has no record of the action, so there is nothing to
-     * acknowledge; kept so the card stays as Zotero has it.
-     */
-    unknownToServer?: boolean;
 }
 
 /**
- * Results shown in place of the server's record until it has them, by action
- * id. The server keeps such an action unconfirmed, with no result to undo it
- * by. Window-local: once the window is gone the server's record stands.
+ * Results shown in local state until settled by apply/undo, by action id.
  */
 const unrecordedResultsAtom = atom<ReadonlyMap<string, UnrecordedResult>>(new Map());
 
-/**
- * Whether an unrecorded result may leave this computer: it belongs to the
- * signed-in account, and no library has been excluded since its run started.
- * A result does not say every library it touched, so after any exclusion
- * none of it is sent.
- */
-function mayLeaveComputer(entry: UnrecordedResult): boolean {
-    if (entry.generation !== getCredentialGeneration()) return false;
-    const revocations = getLibraryRevocations();
-    return revocations !== null && revocations === entry.revocations;
-}
-
-/** Wakes each acknowledgement waiting to be re-sent. */
-const ackRetryWakers = new Set<() => void>();
-
-/** Wait `ms`, or less if `retryUnrecordedActionsNow` is called meanwhile. */
-function waitForAckRetry(ms: number): Promise<void> {
-    return new Promise((resolve) => {
-        const wake = () => {
-            clearTimeout(timer);
-            ackRetryWakers.delete(wake);
-            resolve();
-        };
-        const timer = setTimeout(wake, ms);
-        ackRetryWakers.add(wake);
-    });
-}
-
-/**
- * Re-send waiting acknowledgements now, e.g. once a read from the backend
- * succeeded, which says it can be reached again.
- */
-export function retryUnrecordedActionsNow(): void {
-    for (const wake of [...ackRetryWakers]) wake();
-}
+/** No-op in local-only mode where action results are kept locally. */
+export function retryUnrecordedActionsNow(): void {}
 
 /** Whether nothing has settled `action` since it was sent to Zotero. */
 function isAwaitingRecord(action: AgentAction): boolean {
@@ -733,13 +585,12 @@ export function withUnrecordedResults(
  * be reached; a load that stages its writes sets this with the rest at commit.
  */
 export const resumeUnrecordedResultsAtom = atom(null, (get, set) => {
-    retryUnrecordedActionsNow();
     for (const runId of new Set([...get(unrecordedResultsAtom).values()].map((entry) => entry.runId))) {
-        void recordRunResults(get, set, runId);
+        settleLocalRunResults(get, set, runId);
     }
 });
 
-/** Stop showing `actionIds` in place of the server's record, e.g. once undone. */
+/** Stop tracking local unrecorded placeholders, e.g. once undone or applied. */
 function forgetUnrecordedResults(set: Setter, actionIds: string[]): void {
     set(unrecordedResultsAtom, (prev) => {
         if (!actionIds.some((id) => prev.has(id))) return prev;
@@ -749,22 +600,31 @@ function forgetUnrecordedResults(set: Setter, actionIds: string[]): void {
     });
 }
 
+function settleLocalRunResults(get: Getter, set: Setter, runId: string): void {
+    const entries = [...get(unrecordedResultsAtom)].filter(([, entry]) => entry.runId === runId);
+    if (entries.length === 0) return;
+    const generation = getCredentialGeneration();
+    const settledIds = entries.filter(([, entry]) => entry.generation === generation).map(([id]) => id);
+    const foreignIds = entries.filter(([, entry]) => entry.generation !== generation).map(([id]) => id);
+    if (settledIds.length > 0) {
+        const entryMap = new Map(entries);
+        set(threadAgentActionsAtom, (prev: AgentAction[]) =>
+            prev.map((action) => {
+                const entry = entryMap.get(action.id);
+                if (!entry || entry.generation !== generation || !isAwaitingRecord(action)) return action;
+                return withUnrecordedResult(action, entry);
+            }),
+        );
+    }
+    forgetUnrecordedResults(set, [...settledIds, ...foreignIds]);
+}
+
 /**
- * Record actions a run applied whose results never reached the server, e.g.
- * because the connection was lost right after the write and the run could not
- * be reattached. The server would otherwise keep them unconfirmed, with the
- * outcome unknown. Until it has them, the cards show them as applied, since
- * Zotero has them, and offer Undo. Retried, because the connection is often
- * still down, and re-sent at once whenever the thread loads.
- *
- * The server records an action only while nothing has settled it since, so an
- * undo, rejection or newer apply made meanwhile, in any window, stands. An
- * action undone here is not recorded at all.
+ * Record actions a run applied in local thread action state.
  */
 export const recordUndeliveredActionsAtom = atom(
     null,
-    async (get, set, info: WSUndeliveredActionsInfo, revocationsAtRunStart: number | null) => {
-        // The actions belong to the account that ran them.
+    async (get, set, info: WSUndeliveredActionsInfo, _revocationsAtRunStart: number | null) => {
         const generation = getCredentialGeneration();
         set(unrecordedResultsAtom, (prev) => {
             const next = new Map(prev);
@@ -774,7 +634,6 @@ export const recordUndeliveredActionsAtom = atom(
                     resultData: action.resultData,
                     executed: action.executed,
                     generation,
-                    revocations: revocationsAtRunStart,
                 });
             }
             return next;
@@ -785,131 +644,9 @@ export const recordUndeliveredActionsAtom = atom(
             new Map([...get(unrecordedResultsAtom)].filter(([id]) => reported.has(id))),
             isRunInThread(get, info.runId) ? new Set([info.runId]) : new Set(),
         ));
-        await recordRunResults(get, set, info.runId);
+        settleLocalRunResults(get, set, info.runId);
     }
 );
-
-/** Runs whose unrecorded results are being sent, and until when. */
-const recordingRuns = new Map<string, Promise<void>>();
-
-/** Send `runId`'s unrecorded results, unless that is already under way. */
-function recordRunResults(get: Getter, set: Setter, runId: string): Promise<void> {
-    const running = recordingRuns.get(runId);
-    if (running) return running;
-    const recording = sendRunResults(get, set, runId).finally(() => recordingRuns.delete(runId));
-    recordingRuns.set(runId, recording);
-    return recording;
-}
-
-/**
- * Acknowledge `runId`'s unrecorded results, retrying until it lands, and show
- * each action the way the server then has it. Each attempt sends what is
- * still unrecorded, so an action undone meanwhile is left as the undo
- * recorded it.
- */
-async function sendRunResults(get: Getter, set: Setter, runId: string): Promise<void> {
-    const startedAt = Date.now();
-    for (let attempt = 0; ; attempt++) {
-        const entries = [...get(unrecordedResultsAtom)].filter(([, entry]) => entry.runId === runId);
-        const generation = getCredentialGeneration();
-        const foreign = entries.filter(([, entry]) => entry.generation !== generation).map(([id]) => id);
-        if (foreign.length > 0) forgetUnrecordedResults(set, foreign);
-        const known = entries.filter(([, entry]) => !entry.unknownToServer);
-        const sendable = known.filter(([, entry]) => mayLeaveComputer(entry));
-        if (sendable.length < known.length - foreign.length) {
-            logger(`recordUndeliveredActionsAtom: a library was excluded since run ${runId} started; not recording its actions`, 1);
-        }
-        if (sendable.length === 0) return;
-        const links: AckActionLink[] = sendable.map(([id, entry]) => ({
-            action_id: id,
-            result_data: entry.resultData as AckActionLink['result_data'],
-        }));
-        try {
-            const response = await agentActionsService.acknowledgeActions(runId, links, {
-                onlyUndecided: true,
-                timeoutMs: UNDELIVERED_ACK_TIMEOUT_MS,
-                // Checked again right before each dispatch, since a request
-                // can wait on authentication.
-                assertDispatch: () => {
-                    assertCredentialGeneration(generation);
-                    if (!sendable.every(([, entry]) => mayLeaveComputer(entry))) {
-                        throw new Error('A library was excluded since the run started');
-                    }
-                },
-            });
-            if (response.success) {
-                // Show each action the way the server now has it: applied by
-                // this request, or as it stood when left alone (e.g. applied
-                // by an attempt whose response was lost, or undone in another
-                // window). One the server has no record of stays as Zotero
-                // has it.
-                const current = new Map<string, Partial<AgentAction>>(
-                    links.map((link) => [link.action_id, {
-                        status: 'applied',
-                        result_data: link.result_data,
-                        error_message: undefined,
-                        error_details: undefined,
-                    }]),
-                );
-                for (const skipped of response.skipped ?? []) {
-                    if (skipped.status) {
-                        current.set(skipped.action_id, {
-                            status: skipped.status,
-                            result_data: skipped.result_data ?? undefined,
-                            error_message: skipped.error_message ?? undefined,
-                            error_details: skipped.error_details ?? undefined,
-                        });
-                    } else {
-                        current.delete(skipped.action_id);
-                    }
-                }
-                const missing = new Set((response.skipped ?? [])
-                    .filter((skipped) => !skipped.status)
-                    .map((skipped) => skipped.action_id));
-                // Not over anything done here while the request was out, such
-                // as an undo or a failed one.
-                const stillUnrecorded = get(unrecordedResultsAtom);
-                const untouched = new Set([...current.keys()].filter((id) => stillUnrecorded.has(id)));
-                set(threadAgentActionsAtom, (prev: AgentAction[]) => prev.map((action) => {
-                    const state = current.get(action.id);
-                    const asShown = action.status === 'applied' || isAwaitingRecord(action);
-                    return state && asShown && untouched.has(action.id) ? { ...action, ...state } : action;
-                }));
-                forgetUnrecordedResults(set, links.map((link) => link.action_id).filter((id) => !missing.has(id)));
-                if (missing.size > 0) {
-                    set(unrecordedResultsAtom, (prev) => {
-                        const next = new Map(prev);
-                        for (const id of missing) {
-                            const entry = next.get(id);
-                            if (entry) next.set(id, { ...entry, unknownToServer: true });
-                        }
-                        return next;
-                    });
-                }
-                await showStoredActions(
-                    get,
-                    set,
-                    runId,
-                    [...current.keys()],
-                    sendable
-                        .filter(([id, entry]) => entry.executed?.toolcallId && untouched.has(id))
-                        .map(([id]) => id),
-                );
-                return;
-            }
-        } catch (error) {
-            logger(`recordUndeliveredActionsAtom: acknowledging run ${runId} failed: ${error}`, 1);
-        }
-        if (Date.now() - startedAt >= UNDELIVERED_ACK_GIVE_UP_MS) {
-            // Kept, so the next load of the thread tries again.
-            logger(`recordUndeliveredActionsAtom: giving up on run ${runId} for now`, 1);
-            return;
-        }
-        await waitForAckRetry(
-            UNDELIVERED_ACK_RETRY_MS[Math.min(attempt, UNDELIVERED_ACK_RETRY_MS.length - 1)],
-        );
-    }
-}
 
 /** Whether `runId` belongs to the thread this window shows. */
 function isRunInThread(get: Getter, runId: string): boolean {
@@ -917,131 +654,51 @@ function isRunInThread(get: Getter, runId: string): boolean {
 }
 
 /**
- * Show the stored version of recorded actions: add those the thread lacks,
- * and replace those in `replace`, which were built from their execute
- * request. An action applied without asking is sent to the client only once
- * its result arrives, so one recovered after a lost connection is in the
- * thread at most as this window built it.
- */
-async function showStoredActions(
-    get: Getter,
-    set: Setter,
-    runId: string,
-    actionIds: string[],
-    replace: string[],
-): Promise<void> {
-    const shown = get(threadAgentActionsAtom);
-    const known = new Set(shown.map((action) => action.id));
-    const wanted = new Set([...actionIds.filter((id) => !known.has(id)), ...replace]);
-    if (wanted.size === 0 || !isRunInThread(get, runId)) return;
-    // As built here and still applied; one changed since (e.g. a failed
-    // undo, or one undone and applied again while the read was out) is
-    // newer than the stored copy.
-    const built = new Map(shown
-        .filter((action) => replace.includes(action.id) && action.status === 'applied')
-        .map((action) => [action.id, action]));
-    try {
-        const stored = await agentActionsService.getActionsForRun(runId);
-        // The user may have opened another thread meanwhile.
-        if (!isRunInThread(get, runId)) return;
-        const recovered = new Map(
-            stored.filter((action) => wanted.has(action.id)).map((action) => [action.id, toAgentAction(action)]),
-        );
-        set(threadAgentActionsAtom, (prev: AgentAction[]) => {
-            const replaced = prev.map((action) => {
-                const update = recovered.get(action.id);
-                if (!update) return action;
-                recovered.delete(action.id);
-                // Built here and not changed since: the stored action is the
-                // same change, with the server's own copy of its data.
-                return built.get(action.id) === action ? update : action;
-            });
-            return [...replaced, ...recovered.values()];
-        });
-    } catch (error) {
-        logger(`recordUndeliveredActionsAtom: loading run ${runId}'s actions failed: ${error}`, 1);
-    }
-}
-
-/**
- * Set agent actions to error status.
- * Updates both UI state and backend.
+ * Set agent actions to error status in local UI state.
  */
 export const setAgentActionsToErrorAtom = atom(
     null,
-    (get, set, actionIds: string[], errorMessage: string, errorDetails?: Record<string, any>) => {
-        const unrecorded = get(unrecordedResultsAtom);
-        // Frontend: Update UI state
+    (_get, set, actionIds: string[], errorMessage: string, errorDetails?: Record<string, any>) => {
         set(threadAgentActionsAtom, (prev: AgentAction[]) => {
-            return prev.map((action) => 
+            return prev.map((action) =>
                 actionIds.includes(action.id)
                     ? {
                         ...action,
                         status: 'error' as ActionStatus,
                         error_message: errorMessage,
-                        // Surfaces read the details (e.g. an import's existing item) before any reload.
                         ...(errorDetails ? { error_details: errorDetails } : {}),
                     }
                     : action
             );
         });
-        // Backend: Update each action
-        for (const actionId of actionIds) {
-            // One whose result is still unrecorded (e.g. its undo failed) is
-            // left to its acknowledgement, which records it as applied with
-            // the result to retry the undo by. An error recorded first would
-            // leave the server without that result.
-            const entry = unrecorded.get(actionId);
-            if (entry && entry.generation === getCredentialGeneration()) continue;
-            agentActionsService.updateAction(actionId, {
-                status: 'error',
-                error_message: errorMessage,
-                error_details: errorDetails,
-            }).catch((error) => {
-                logger(`setAgentActionsToErrorAtom: failed to persist error status for action ${actionId}: ${error}`, 1);
-            });
-        }
+        forgetUnrecordedResults(set, actionIds);
     }
 );
 
 /**
- * Reject an agent action.
- * Updates both UI state and backend.
+ * Reject an agent action in local UI state.
  */
 export const rejectAgentActionAtom = atom(
     null,
     (_, set, actionId: string) => {
-        // Frontend: Update UI state
         set(threadAgentActionsAtom, (prev: AgentAction[]) => {
             return prev.map((action) => action.id === actionId
                 ? { ...action, status: 'rejected' as ActionStatus, result_data: undefined, error_message: undefined }
                 : action
             );
         });
-        // Backend: Update action state
-        agentActionsService.updateAction(actionId, {
-            status: 'rejected',
-            clear_result_data: true,
-            clear_error_message: true,
-        }).catch((error) => {
-            logger(`rejectAgentActionAtom: failed to persist state for action ${actionId}: ${error}`, 1);
-        });
     }
 );
 
 /**
- * Undo an applied agent action.
- * Updates both UI state and backend.
+ * Undo an applied agent action in local UI state.
  */
 export const undoAgentActionAtom = atom(
     null,
     (_, set, actionId: string) => {
-        // Frontend: Update UI state
         set(threadAgentActionsAtom, (prev: AgentAction[]) => {
             return prev.map((action) => {
                 if (action.id !== actionId) return action;
-                // Preserve undo-critical fields from result_data into proposed_data before
-                // clearing, so the preview can show the before/after diff in the "undone" state.
                 let proposed_data = action.proposed_data;
                 if (action.result_data?.old_creators && !proposed_data?.old_creators) {
                     proposed_data = { ...proposed_data, old_creators: action.result_data.old_creators };
@@ -1052,18 +709,7 @@ export const undoAgentActionAtom = atom(
                 return { ...action, proposed_data, status: 'undone' as ActionStatus, result_data: undefined, error_message: undefined };
             });
         });
-        // Undone before its result was recorded: the undo is all the server
-        // needs to hear.
         forgetUnrecordedResults(set, [actionId]);
-        // Backend: Update action state
-        agentActionsService.updateAction(actionId, {
-            status: 'undone',
-            clear_result_data: true,
-            clear_error_message: true,
-            clear_error_details: true,
-        }).catch((error) => {
-            logger(`undoAgentActionAtom: failed to persist state for action ${actionId}: ${error}`, 1);
-        });
     }
 );
 

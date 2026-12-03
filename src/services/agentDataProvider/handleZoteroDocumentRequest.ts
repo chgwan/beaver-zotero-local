@@ -1,11 +1,9 @@
-import { recordReadingOutcome } from '../documentExtraction/readingOutcome';
 /**
  * Whole-document extraction handler for zotero_document_request.
  *
  * Resolves the request to a readable attachment, then dispatches by content
  * kind. Plain text is read directly (no document cache). PDFs and EPUBs use
- * shared extraction helpers. On a hot-path PDF timeout it enqueues a
- * `document_extract` background job; EPUB timeouts are returned directly.
+ * shared extraction helpers.
  */
 
 import { logger } from '@beaver/agent-core/platform/logger';
@@ -31,13 +29,9 @@ import {
 import { readableToExtractKind, type ExtractContentKind, type ReadableContentKind } from '@beaver/agent-core/extract/document/shared/contentKinds';
 import type { DocumentExtractResult } from '@beaver/agent-core/extract/document/shared/documentExtractResult';
 import { toBackendDocumentPayload } from '../documentExtraction/backendDocumentPayload';
-import {
-    isCurrentExtractionSchemaVersion,
-    unsupportedSchemaVersionMessage,
-} from '../documentExtraction/shared/extractionSchemaVersions';
+import { unsupportedSchemaVersionMessage } from '../documentExtraction/shared/extractionSchemaVersions';
 import {
     DEFAULT_PAGES_TIMEOUT_SECONDS,
-    MAX_PDF_TIMEOUT_SECONDS,
     TimeoutError,
     awaitWithRequestAbort,
     createTimeoutController,
@@ -49,7 +43,6 @@ import {
     notifyRemoteDownloadFailure,
     notifyRemoteFileNotSynced,
     preflightZoteroAttachmentRequest,
-    isLibrarySearchable,
     validateZoteroItemReference,
 } from './utils';
 import { EXTERNAL_LIBRARY_ID, resolveExternalFile } from '../externalFiles';
@@ -531,7 +524,6 @@ export async function handleZoteroDocumentRequest(
         }
 
         if (contentKind === 'text') {
-            const attemptedAt = Date.now();
             const source = await resolveAttachmentFileSource({
                 item: resolvedItem,
                 localSizeStrategy: 'stat',
@@ -539,7 +531,6 @@ export async function handleZoteroDocumentRequest(
                 throwIfTimedOut: timeout.throwIfTimedOut,
             });
             if (source.kind === 'error') {
-                await recordReadingOutcome(resolvedItem, 'text', { kind: 'response_error', code: source.code }, attemptedAt);
                 if (source.code === 'file_missing') {
                     const detail = source.remoteAvailable
                         ? 'The file is available remotely, but remote file access is disabled.'
@@ -575,7 +566,6 @@ export async function handleZoteroDocumentRequest(
                 throwIfTimedOut: timeout.throwIfTimedOut,
             });
             if (data.kind === 'error') {
-                await recordReadingOutcome(resolvedItem, 'text', { kind: 'response_error', code: data.code }, attemptedAt);
                 if (data.code === 'file_too_large') {
                     return errorResponse(
                         `Attachment ${resolvedKey} file is too large (${(data.sizeMB ?? 0).toFixed(1)}MB > ${data.maxMB}MB).`,
@@ -614,7 +604,6 @@ export async function handleZoteroDocumentRequest(
                 contentType,
             });
 
-            await recordReadingOutcome(resolvedItem, 'text', { kind: 'ok' }, attemptedAt);
             return guardPayloadSize(request, {
                 type: 'zotero_document',
                 request_id,
@@ -763,37 +752,6 @@ export async function handleZoteroDocumentRequest(
         }
 
         if (result.kind === 'timeout' || (result.kind === 'external_abort' && timeout.signal.aborted)) {
-            const target = result.resolvedAttachment ?? {
-                libraryId: resolvedLibraryId,
-                zoteroKey: attachment.zotero_key,
-            };
-            try {
-                // Exclusions can change while the foreground extraction is in
-                // flight. Recheck the live boundary before staging follow-up
-                // work so an excluded library never reaches the queue. A
-                // non-current schema version is on-demand only: the background
-                // queue produces and caches the current version.
-                if (isCurrentExtractionSchemaVersion('pdf', request.schema_version)
-                    && isLibrarySearchable(target.libraryId)) {
-                    await Zotero.Beaver?.db?.enqueueBackgroundJob({
-                        jobType: 'document_extract',
-                        libraryId: target.libraryId,
-                        zoteroKey: target.zoteroKey,
-                        contentKind: 'pdf',
-                        payloadKind: mode,
-                        priority: 50,
-                        payload: {
-                            content_kind: 'pdf',
-                            maxPages: max_pages ?? null,
-                            timeoutSeconds: MAX_PDF_TIMEOUT_SECONDS,
-                        },
-                        now: Date.now(),
-                    });
-                    Zotero.Beaver?.backgroundExtractor?.notify();
-                }
-            } catch (e) {
-                logger(`handleZoteroDocumentRequest: background enqueue failed: ${e}`, 1);
-            }
             return withWorkerDiagnostics(
                 errorResponse(
                     `PDF extraction timed out after ${

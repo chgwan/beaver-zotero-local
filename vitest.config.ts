@@ -1,3 +1,4 @@
+import { availableParallelism } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
 
@@ -11,10 +12,12 @@ export default defineConfig({
         globals: true,
         environment: 'node',
         // Worker threads start far faster than forked processes, and module
-        // collection dominates this suite's runtime.
+        // collection dominates this suite's runtime. Cap threads on high-core
+        // hosts so resetModules suites do not contend behind Vite transforms.
         pool: 'threads',
         poolOptions: {
             threads: {
+                maxThreads: Math.min(8, availableParallelism()),
                 // Node 22 flags `node:sqlite`, which backs MockDBConnection, as
                 // experimental and warns once in every worker that loads it.
                 execArgv: ['--disable-warning=ExperimentalWarning'],

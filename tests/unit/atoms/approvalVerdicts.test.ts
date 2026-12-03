@@ -13,18 +13,23 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { mockSupabase } = vi.hoisted(() => ({
-    mockSupabase: {
-        auth: {
-            getSession: vi.fn(),
-            refreshSession: vi.fn(),
-        },
-    },
+const { sendApprovalResponseMock } = vi.hoisted(() => ({
+    sendApprovalResponseMock: vi.fn(() => true),
 }));
 
-vi.mock('@beaver/agent-core/transport/supabaseClient', () => ({
-    supabase: mockSupabase,
-}));
+vi.mock('../../../react/runtime/localAgentService', () => {
+    const service = {
+        connect: vi.fn(),
+        close: vi.fn(),
+        cancel: vi.fn(),
+        isConnected: () => false,
+        sendApprovalResponse: (...args: unknown[]) => sendApprovalResponseMock(...args),
+    };
+    return {
+        localAgentService: service,
+        activeAgentService: () => service,
+    };
+});
 
 vi.mock('@beaver/agent-core/platform/logger', () => ({
     logger: vi.fn(),
@@ -59,7 +64,6 @@ vi.mock('../../../src/services/agentDataProvider', () => ({
 }));
 import { createStore } from 'jotai';
 import type { AgentActionType } from '@beaver/agent-core/protocol/agentProtocol';
-import { agentService } from '@beaver/agent-core/transport/agentService';
 import {
     answerPendingApprovalsAtom,
     approvalVerdictInFlightAtom,
@@ -85,12 +89,8 @@ function approval(actionId: string, actionType: string, actionData: Record<strin
 }
 
 describe('answering the pending approvals the user decided on', () => {
-    let sendApprovalResponse: ReturnType<typeof vi.spyOn>;
-
     beforeEach(() => {
-        sendApprovalResponse = vi
-            .spyOn(agentService, 'sendApprovalResponse')
-            .mockReturnValue(true);
+        sendApprovalResponseMock.mockReset().mockReturnValue(true);
     });
 
     afterEach(() => {
@@ -114,7 +114,7 @@ describe('answering the pending approvals the user decided on', () => {
         expect(answered).toBe(2);
         // The trailing argument carries reviewed merge choices; these cards
         // are not merges, so nothing is attached.
-        expect(sendApprovalResponse.mock.calls).toEqual([
+        expect(sendApprovalResponseMock.mock.calls).toEqual([
             ['action-1', true, 'You can apply all', undefined],
             ['action-2', true, 'You can apply all', undefined],
         ]);
@@ -132,7 +132,7 @@ describe('answering the pending approvals the user decided on', () => {
             userInstructions: 'Use the subtitle instead',
         });
 
-        expect(sendApprovalResponse).toHaveBeenCalledWith(
+        expect(sendApprovalResponseMock).toHaveBeenCalledWith(
             'action-1',
             false,
             'Use the subtitle instead',
@@ -151,7 +151,7 @@ describe('answering the pending approvals the user decided on', () => {
             userInstructions: '   ',
         });
 
-        expect(sendApprovalResponse).toHaveBeenCalledWith('action-1', true, null, undefined);
+        expect(sendApprovalResponseMock).toHaveBeenCalledWith('action-1', true, null, undefined);
     });
 
     it('does nothing when no card is waiting', () => {
@@ -162,7 +162,7 @@ describe('answering the pending approvals the user decided on', () => {
             actionIds: ['action-1'],
             approved: false,
         })).toBe(0);
-        expect(sendApprovalResponse).not.toHaveBeenCalled();
+        expect(sendApprovalResponseMock).not.toHaveBeenCalled();
     });
 
     it('leaves an approval that arrived after the user decided', () => {
@@ -187,8 +187,8 @@ describe('answering the pending approvals the user decided on', () => {
 
         expect(answered).toBe(1);
         expect([...store.get(pendingApprovalsAtom).keys()]).toEqual(['late-1']);
-        expect(sendApprovalResponse).toHaveBeenCalledTimes(1);
-        expect(sendApprovalResponse).toHaveBeenCalledWith('seen-1', true, 'Fine by me', undefined);
+        expect(sendApprovalResponseMock).toHaveBeenCalledTimes(1);
+        expect(sendApprovalResponseMock).toHaveBeenCalledWith('seen-1', true, 'Fine by me', undefined);
     });
 
     it('does not answer a card that was already answered on its own', () => {
@@ -202,8 +202,8 @@ describe('answering the pending approvals the user decided on', () => {
         });
 
         expect(answered).toBe(1);
-        expect(sendApprovalResponse).toHaveBeenCalledTimes(1);
-        expect(sendApprovalResponse).toHaveBeenCalledWith('action-2', false, null, undefined);
+        expect(sendApprovalResponseMock).toHaveBeenCalledTimes(1);
+        expect(sendApprovalResponseMock).toHaveBeenCalledWith('action-2', false, null, undefined);
     });
 });
 
@@ -228,12 +228,8 @@ describe('the claim that holds while a verdict is delivered', () => {
 });
 
 describe('granting full access for a run', () => {
-    let sendApprovalResponse: ReturnType<typeof vi.spyOn>;
-
     beforeEach(() => {
-        sendApprovalResponse = vi
-            .spyOn(agentService, 'sendApprovalResponse')
-            .mockReturnValue(true);
+        sendApprovalResponseMock.mockReset().mockReturnValue(true);
     });
 
     afterEach(() => {
@@ -270,8 +266,8 @@ describe('granting full access for a run', () => {
 
         expect(approved).toBe(1);
         expect([...store.get(pendingApprovalsAtom).keys()]).toEqual(['cost-1']);
-        expect(sendApprovalResponse).toHaveBeenCalledTimes(1);
-        expect(sendApprovalResponse).toHaveBeenCalledWith('tags-1', true, undefined, undefined);
+        expect(sendApprovalResponseMock).toHaveBeenCalledTimes(1);
+        expect(sendApprovalResponseMock).toHaveBeenCalledWith('tags-1', true, undefined, undefined);
     });
 
     it('answers nothing when the grant is switched back off', () => {
@@ -303,7 +299,7 @@ describe('granting full access for a run', () => {
         expect(approved).toBe(0);
         expect(isFullAccessGrantedForRun(store.get(runApprovalPolicyAtom), 'run-1')).toBe(false);
         expect(store.get(pendingApprovalsAtom).size).toBe(1);
-        expect(sendApprovalResponse).not.toHaveBeenCalled();
+        expect(sendApprovalResponseMock).not.toHaveBeenCalled();
     });
 
     it('still lets the user take a live grant back', () => {

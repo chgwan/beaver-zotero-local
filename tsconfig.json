@@ -29,8 +29,6 @@
   "include": ["src", "react", "typings", "node_modules/zotero-types"],
   "exclude": [
     "build",
-    "addon",
-    "src/beaver-extract/node",
-    "src/beaver-extract/cli"
+    "addon"
   ]
 }

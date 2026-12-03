@@ -8,9 +8,7 @@ import {
     excludedEntryKey,
     libraryExclusionKey,
     localExcludedLibraryEntriesAtom,
-    profileWithPlanAtom,
 } from './profile';
-import { localModeEnabledAtom } from './localMode';
 
 export const isUpdatingExcludedLibrariesAtom = atom(false);
 
@@ -30,50 +28,16 @@ export function nextExcludedLibraries(current: ExcludedLibrary[], library: Zoter
 export const toggleExcludedLibraryAtom = atom(
     null,
     async (get, set, library: ZoteroLibrary) => {
-        if (get(localModeEnabledAtom)) {
-            // No profile in local mode: the exclusion list lives in the
-            // `localExcludedLibraries` preference. The plugin realm observes
-            // it and re-publishes the searchable scope, so the edit applies
-            // at once.
-            const current = get(localExcludedLibraryEntriesAtom) ?? [];
-            const next = nextExcludedLibraries(current, library);
-            try {
-                writeLocalExcludedLibrariesPref(next);
-            } catch (error) {
-                set(addPopupMessageAtom, {
-                    type: 'error',
-                    title: 'Unable to update library access',
-                    text: 'Your excluded libraries were not saved. Try again.',
-                });
-            }
-            return;
-        }
-
-        const profile = get(profileWithPlanAtom);
-        if (!profile) {
-            set(addPopupMessageAtom, {
-                type: 'error',
-                title: 'Unable to update library access',
-                text: 'Your profile is not loaded. Try again after Beaver reconnects.',
-            });
-            return;
-        }
-
-        const current = profile.excluded_libraries ?? [];
+        const current = get(localExcludedLibraryEntriesAtom) ?? [];
         const next = nextExcludedLibraries(current, library);
-
-        set(isUpdatingExcludedLibrariesAtom, true);
-
         try {
-            await Zotero.Beaver.account!.updateExcludedLibraries(next);
-        } catch (error) {
+            writeLocalExcludedLibrariesPref(next);
+        } catch {
             set(addPopupMessageAtom, {
                 type: 'error',
                 title: 'Unable to update library access',
-                text: 'Your excluded libraries were not saved. Check your connection and try again.',
+                text: 'Your excluded libraries were not saved. Try again.',
             });
-        } finally {
-            set(isUpdatingExcludedLibrariesAtom, false);
         }
     },
 );

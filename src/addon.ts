@@ -5,9 +5,6 @@ import { ThreadPresence } from './services/threads/threadPresence';
 import hooks from "./hooks";
 import { createBackgroundTaskSource } from "./utils/backgroundTasks";
 import { BeaverInstance } from './runtime/instance';
-import { BackgroundExtractor } from "./services/backgroundExtractor";
-import type { NewItemWatcher } from "./services/backgroundProcessing/newItemWatcher";
-import type { ReconcilerService } from "./services/backgroundProcessing/reconciler";
 import { CitationService } from "./services/CitationService";
 import { BeaverDB } from "./services/database";
 import { DocumentCache } from "./services/documentCache";
@@ -28,12 +25,11 @@ class Addon {
     public threads = new ThreadRepository();
     public presence = new ThreadPresence();
     public documents?: import("./services/instanceDocuments").InstanceDocuments;
-    public background?: import("./services/instanceBackground").InstanceBackground;
     public backgroundTasks = createBackgroundTaskSource();
     public preferences?: import("./services/instancePreferences").InstancePreferences;
     /** Stops the CT exemption sync and withdraws Beaver's entries. */
     public stopCtBypassSync?: () => void;
-    public account?: import("./services/instanceAccount").InstanceAccount;
+    public account?: import("./services/libraryScope").LocalInstanceOwner;
     public tableFills?: import("./services/tableFills/service").InstanceTableFills;
     public agentRuns?: import("./services/agentRuns/registry").InstanceAgentRuns;
     public notePreviews = new NotePreviews();
@@ -74,15 +70,9 @@ class Addon {
     public aiProvider?: AIProvider;
     public citationService?: CitationService;
     public db?: BeaverDB;
+    public localThreadStore?: import('./services/threads/localThreadStore').LocalThreadStore;
     public documentCache?: DocumentCache;
-    public backgroundExtractor?: BackgroundExtractor;
-    public processingReconciler?: ReconcilerService;
-    public newItemWatcher?: NewItemWatcher;
     public pluginVersion?: typeof version;
-    /** Instance-owned OCR entitlement */
-    public hasOcrAccess: boolean = false;
-    /** Instance-owned cloud search-index entitlement */
-    public hasSearchIndexAccess: boolean = false;
     public searchableLibraryIds: number[] = [];
     public libraryScopeInitialized: boolean = false;
     /** Incremented whenever a library leaves `searchableLibraryIds`. */

@@ -8,7 +8,6 @@ import {
 } from "../../../src/beaver-extract/schema/citationIndex";
 import { projectStructuredPage } from "../../../src/beaver-extract/schema/canonicalProjection";
 import { BeaverExtractor, ExtractionError, ExtractionErrorCode } from "../../../src/beaver-extract";
-import { extractPdf } from "../../../src/beaver-extract/node/api";
 import { opExtract } from "../../../src/beaver-extract/worker/ops";
 import {
     SCHEMA_VERSION,
@@ -171,15 +170,6 @@ describe("canonical extraction schema helpers", () => {
             new BeaverExtractor().extract(bytes, {
                 mode: "structured",
                 pageIndices: [0],
-            }),
-        ).rejects.toMatchObject({
-            code: ExtractionErrorCode.STRUCTURED_PAGE_SELECTION_REJECTED,
-        } satisfies Partial<ExtractionError>);
-        await expect(
-            extractPdf({
-                pdfData: bytes,
-                mode: "structured",
-                pageRange: { startIndex: 0, maxPages: 1 },
             }),
         ).rejects.toMatchObject({
             code: ExtractionErrorCode.STRUCTURED_PAGE_SELECTION_REJECTED,

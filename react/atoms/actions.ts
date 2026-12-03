@@ -47,7 +47,6 @@ import { toValidatedMessageAttachment } from '../types/attachments/converters';
 import { resolveLibraryRef } from '../../src/utils/libraryIdentity';
 import { isTargetInLibraries } from '../utils/zoteroReferences';
 import { getActionRequirementBlock, type ActionRequirementBlock } from '../utils/actionRequirements';
-import { activeFeatureTaskAtom, featureTaskForMessage } from './featureCreditRuns';
 
 // ---------------------------------------------------------------------------
 // Base atom — initialised once from prefs + built-ins
@@ -758,9 +757,6 @@ export const sendComposedMessageAtom = atom(
             pills: SlashCommandDescriptor[];
         },
     ): Promise<boolean> => {
-        // Read while the feature task's setup card is still open: sending
-        // resets the chat input, which ends it.
-        const setupTask = get(activeFeatureTaskAtom);
         if (messageParksResume() && !(await set(parkResumeForMessageAtom))) return false;
         return (await withThreadWriter(set, async set => {
         const { baseText, pills } = payload;
@@ -787,10 +783,8 @@ export const sendComposedMessageAtom = atom(
 
         if (variableCollections.length > 0) set(addCollectionsToCurrentMessageAtom, variableCollections);
 
-        const featureTask = featureTaskForMessage(setupTask, promptActions);
         await set(sendWSMessageAtom, baseText.trim(), {
             actions: promptActions,
-            ...(featureTask ? { featureTask } : {}),
         });
         return true;
         })) ?? false;

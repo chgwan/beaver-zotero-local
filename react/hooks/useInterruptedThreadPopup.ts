@@ -9,7 +9,7 @@ import { preferencesRevisionAtom } from '../atoms/preferences';
 
 import { useEffect } from 'react';
 import { useAtomValue, useSetAtom, useStore } from 'jotai';
-import { isAuthenticatedAtom, userIdAtom } from '../atoms/auth';
+import { runUserIdAtom } from '../atoms/auth';
 import { currentThreadIdAtom } from '../atoms/threads';
 import { addFloatingPopupMessageAtom, floatingPopupMessagesAtom } from '../atoms/floatingPopup';
 import { eventManager } from '../events/eventManager';
@@ -23,8 +23,7 @@ import {
 export const INTERRUPTED_THREAD_POPUP_ID = 'interrupted-thread-resume';
 
 export function useInterruptedThreadPopup() {
-    const isAuthenticated = useAtomValue(isAuthenticatedAtom);
-    const userId = useAtomValue(userIdAtom);
+    const userId = useAtomValue(runUserIdAtom);
     const currentThreadId = useAtomValue(currentThreadIdAtom);
     const floatingPopupMessages = useAtomValue(floatingPopupMessagesAtom);
     const addFloatingPopupMessage = useSetAtom(addFloatingPopupMessageAtom);
@@ -33,9 +32,8 @@ export function useInterruptedThreadPopup() {
     useEffect(() => {
         if (jotaiStore.get(floatingPopupMessagesAtom).some(msg => msg.id === INTERRUPTED_THREAD_POPUP_ID)) return;
 
-        // Reopening a thread needs an account; auth is restored asynchronously
-        // at start, so wait for it rather than dropping the record.
-        if (!isAuthenticated || !userId) return;
+        // Wait until a user identity (local or signed-in) is resolved.
+        if (!userId) return;
 
         // Don't compete with the version-update popup, which is a multi-step
         // tour shown at exactly the same moment after an upgrade. The record
@@ -82,5 +80,5 @@ export function useInterruptedThreadPopup() {
         });
         // `floatingPopupMessages` is a dependency, not a read: it re-runs this
         // effect when the version-update popup is dismissed.
-    }, [isAuthenticated, userId, currentThreadId, floatingPopupMessages, addFloatingPopupMessage, jotaiStore, revision]);
+    }, [userId, currentThreadId, floatingPopupMessages, addFloatingPopupMessage, jotaiStore, revision]);
 }

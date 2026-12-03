@@ -13,7 +13,6 @@
  */
 
 import { createStore } from 'jotai/vanilla';
-import { AgentService } from '@beaver/agent-core/transport/agentService';
 import { createPluginLocalAgentService } from './localAgentService';
 import { activeRunAtom, currentThreadIdAtom, currentThreadNameAtom, threadRunsAtom } from '@beaver/agent-core/run-state/atoms';
 import { logger } from '@beaver/agent-core/platform/logger';
@@ -21,7 +20,7 @@ import { isRunActive } from '@beaver/agent-core/agents/types';
 import { createZoteroDataProvider } from '../zoteroDataProvider';
 import { loadPreferences } from '../deferredToolPolicy';
 import type { OperationContext } from '../agentDataProvider/operationContext';
-import type { InstanceAccount } from '../instanceAccount';
+import type { LocalInstanceOwner } from '../libraryScope';
 import { RunSession } from './runSession';
 import { createSessionPort, sessionOwner, type SessionPort } from './sessionPort';
 import { createViewerRunHost, type RunViewer } from './runViewer';
@@ -69,22 +68,19 @@ export class InstanceAgentRuns {
     private disposed = false;
     private unsubscribeAccount: (() => void) | null = null;
 
-    /** Follow the account: runs end when it changes or a library leaves the searchable scope. */
-    start(account: InstanceAccount): void {
+    /** Follow the local owner: runs end when a library leaves the searchable scope. */
+    start(account: LocalInstanceOwner): void {
         this.unsubscribeAccount?.();
-        let generation: number | null = null;
-        // Increased by the account whenever a library leaves the searchable scope.
+        // Increased by the local owner whenever a library leaves the searchable scope.
         let revocations = Zotero.Beaver?.libraryRevocations ?? 0;
-        this.unsubscribeAccount = account.subscribe((snapshot) => {
-            // Shutdown disposes the account too. Each session is closed by its
+        this.unsubscribeAccount = account.subscribe(() => {
+            // Shutdown disposes the owner too. Each session is closed by its
             // window's unload instead, once active writes have settled, so it
             // can park or record its run.
             if (Zotero.__beaverShuttingDown) return;
             const nextRevocations = Zotero.Beaver?.libraryRevocations ?? 0;
-            if (generation !== null && generation !== snapshot.generation) this.closeAll('Account changed');
-            else if (nextRevocations !== revocations) this.closeAll('Library access changed');
+            if (nextRevocations !== revocations) this.closeAll('Library access changed');
             revocations = nextRevocations;
-            generation = snapshot.generation;
         });
     }
 
@@ -108,12 +104,10 @@ export class InstanceAgentRuns {
             owner: () => (entry ? sessionOwner(entry.session) : undefined),
             threadId: () => entry?.session.store.get(currentThreadIdAtom) ?? null,
         });
-        const transport = Zotero.Beaver?.localMode
-            ? createPluginLocalAgentService(sessionStore, dataProvider, () => host.getModel())
-            : new AgentService(undefined, dataProvider);
+        const transport = createPluginLocalAgentService(sessionStore, dataProvider, () => host.getModel());
         const session = new RunSession(
             sessionStore,
-            transport as unknown as AgentService,
+            transport,
             host,
         );
         entry = {

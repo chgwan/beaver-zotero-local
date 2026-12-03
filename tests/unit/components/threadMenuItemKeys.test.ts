@@ -14,17 +14,29 @@ describe('threadMenuItemKeys', () => {
         ]);
     });
 
-    it('hides rename, pin, delete, open-in-window and copy-link in local mode', () => {
+    it('shows rename, pin, open-in-window, and delete in local mode while keeping copy-link hidden', () => {
         const keys = threadMenuItemKeys({ localMode: true, inWindow: false });
-        expect(keys).toEqual(['find', 'clipboard-divider', 'copy', 'output-divider', 'save-note']);
+        expect(keys).toEqual([
+            'rename', 'pin', 'thread-actions-divider',
+            'find', 'open-in-window', 'clipboard-divider',
+            'copy', 'output-divider',
+            'save-note',
+            'delete-divider', 'delete',
+        ]);
+        expect(keys).not.toContain('copy-link');
     });
 
-    it('includes optional file export and dev copy-id when available', () => {
+    it('includes optional file export and dev copy-id when available in local mode', () => {
         const keys = threadMenuItemKeys({ localMode: true, inWindow: false, hasFileExport: true, isDevelopment: true });
         expect(keys).toEqual([
-            'find', 'clipboard-divider', 'copy', 'output-divider',
-            'save-note', 'file-export', 'developer-divider', 'copy-id',
+            'rename', 'pin', 'thread-actions-divider',
+            'find', 'open-in-window', 'clipboard-divider',
+            'copy', 'output-divider',
+            'save-note', 'file-export',
+            'developer-divider', 'copy-id',
+            'delete-divider', 'delete',
         ]);
+        expect(keys).not.toContain('copy-link');
     });
 
     it('never shows open-in-window from inside the separate Beaver window, cloud or local', () => {

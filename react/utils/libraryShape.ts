@@ -1,5 +1,9 @@
-import type { LibraryShape } from '../constants/featureCreditTasks';
 import { logger } from '@beaver/agent-core/platform/logger';
+
+export interface LibraryShape {
+    collectionCount: number;
+    usesTags: boolean;
+}
 
 /**
  * How the user organizes the given libraries: how many collections they

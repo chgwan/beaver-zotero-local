@@ -15,7 +15,8 @@ describe("shared build environment", () => {
         API_BASE_URL: "https://api.example.test",
         SUPABASE_URL: "https://auth.example.test",
     };
-    it("produces identical service definitions for explicit webpack mode and scaffold dev mode", () => {
+
+    it("produces identical definitions for explicit webpack mode and scaffold dev mode", () => {
         const webpack = loadBuildEnvironment({
             mode: "development",
             env,
@@ -31,11 +32,12 @@ describe("shared build environment", () => {
         });
         expect(webpack).toEqual(scaffold);
         expect(graph).toEqual(scaffold);
-        expect(webpack.definitions["process.env.API_BASE_URL"]).toBe(
-            JSON.stringify(env.API_BASE_URL),
-        );
+        expect(webpack.definitions).toEqual({
+            "process.env.WEBAPP_BASE_URL": '""',
+        });
     });
-    it("rejects contradictory modes instead of building two different backends", () => {
+
+    it("rejects contradictory modes", () => {
         expect(() =>
             loadBuildEnvironment({
                 mode: "development",
@@ -43,6 +45,7 @@ describe("shared build environment", () => {
             }),
         ).toThrow("disagree");
     });
+
     it("selects production for build and development for serve with the same BUILD_ENV override", () => {
         expect(loadBuildEnvironment({ env, argv: ["build"] }).mode).toBe(
             "production",
@@ -54,10 +57,32 @@ describe("shared build environment", () => {
             env.BUILD_ENV,
         );
     });
+
+    it("does not read .env files or inject backend/Supabase variables", () => {
+        const readSpy = vi.mocked(fs.readFileSync);
+        readSpy.mockClear();
+
+        const loaded = loadBuildEnvironment({
+            mode: "development",
+            env: {
+                API_BASE_URL: "https://api.example.test",
+                SUPABASE_URL: "https://auth.example.test",
+                SUPABASE_ANON_KEY: "anon-key",
+                BEAVER_DEV_BACKEND_URL: "http://127.0.0.1:8001",
+            },
+            argv: ["serve"],
+        });
+
+        expect(readSpy).not.toHaveBeenCalled();
+        expect(loaded.definitions).toEqual({
+            "process.env.WEBAPP_BASE_URL": '""',
+        });
+    });
 });
 
 describe("development npm entry points", () => {
     afterEach(() => vi.unstubAllEnvs());
+
     it.each(["watch-react", "build-react"])(
         "%s selects development in the real webpack config without NODE_ENV",
         (script) => {
@@ -79,95 +104,9 @@ describe("development npm entry points", () => {
                 argv: ["zotero-plugin", "serve"],
             });
             expect(scaffold.mode).toBe(config.mode);
-            expect(definitions["process.env.API_BASE_URL"]).toBe(
-                scaffold.definitions["process.env.API_BASE_URL"],
+            expect(definitions["process.env.WEBAPP_BASE_URL"]).toBe(
+                scaffold.definitions["process.env.WEBAPP_BASE_URL"],
             );
         },
     );
-});
-
-describe("worktree backend override", () => {
-    afterEach(() => vi.restoreAllMocks());
-
-    function files(local = "") {
-        const read = vi.mocked(fs.readFileSync).mockImplementation((path) => {
-            return String(path).endsWith(".local")
-                ? local
-                : "API_BASE_URL=https://default.example.test\nSUPABASE_URL=https://auth.example.test";
-        });
-        return read;
-    }
-
-    function load(env = {}, mode = "development", argv: string[] = []) {
-        return loadBuildEnvironment({ mode, env, argv });
-    }
-
-    it("uses the checkout override in both bundles and preserves auth configuration", () => {
-        files("BEAVER_DEV_BACKEND_URL=http://127.0.0.1:8001/");
-        const webpack = load();
-        const scaffold = loadBuildEnvironment({ env: {}, argv: ["serve"] });
-        expect(webpack).toEqual(scaffold);
-        expect(webpack.definitions["process.env.API_BASE_URL"]).toBe(
-            '"http://127.0.0.1:8001"',
-        );
-        expect(webpack.definitions["process.env.SUPABASE_URL"]).toBe(
-            '"https://auth.example.test"',
-        );
-    });
-
-    it("lets a shell override win over the local file and an empty value disable it", () => {
-        files("BEAVER_DEV_BACKEND_URL=http://127.0.0.1:8001");
-        expect(
-            load({ BEAVER_DEV_BACKEND_URL: "http://localhost:8002" })
-                .definitions["process.env.API_BASE_URL"],
-        ).toBe('"http://localhost:8002"');
-        expect(
-            load({ BEAVER_DEV_BACKEND_URL: "" }).definitions[
-                "process.env.API_BASE_URL"
-            ],
-        ).toBe('"https://default.example.test"');
-    });
-
-    it.each([
-        ["production", "production"],
-        ["production", "staging"],
-        ["development", "staging"],
-        ["production", "development"],
-    ])("ignores overrides for mode %s and environment %s", (mode, buildEnv) => {
-        const read = files("BEAVER_DEV_BACKEND_URL=invalid");
-        expect(
-            load(
-                { BUILD_ENV: buildEnv, BEAVER_DEV_BACKEND_URL: "invalid" },
-                mode,
-            ).definitions["process.env.API_BASE_URL"],
-        ).toBe('"https://default.example.test"');
-        expect(
-            read.mock.calls.some(([path]) => String(path).endsWith(".local")),
-        ).toBe(false);
-    });
-
-    it.each([
-        "http://example.com:8001",
-        "file:///tmp/backend",
-        "not-a-url",
-        "http://localhost:8001/api",
-        "http://user:pass@localhost:8001",
-        "http://localhost:8001?token=x",
-        "http://localhost:8001/#fragment",
-        "http://localhost:99999",
-    ])("rejects an invalid local backend: %s", (value) => {
-        files();
-        expect(() => load({ BEAVER_DEV_BACKEND_URL: value })).toThrow(
-            "loopback origin",
-        );
-    });
-
-    it("accepts IPv6 loopback", () => {
-        files();
-        expect(
-            load({ BEAVER_DEV_BACKEND_URL: "http://[::1]:8001" }).definitions[
-                "process.env.API_BASE_URL"
-            ],
-        ).toBe('"http://[::1]:8001"');
-    });
 });

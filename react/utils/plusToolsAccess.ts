@@ -11,7 +11,14 @@
  * Pure: `plusToolsAccessAtom` (`react/atoms/chatAccess.ts`) gathers the inputs.
  */
 
-import type { ChatAccessGate } from '../atoms/chatAccess';
+export type PlusToolsGate =
+    | 'loading'
+    | 'restoring'
+    | 'signed-out'
+    | 'connecting'
+    | 'update-required'
+    | 'downgrade-ack'
+    | 'onboarding';
 
 /** Which model the chat input runs on. */
 export type PlusToolsModel = 'beaver' | 'own';
@@ -31,11 +38,11 @@ export type PlusToolsAccess =
     /** Signing in is being restored, the profile is loading, or the account
      *  needs a screen first (onboarding, update, downgrade notice). Beaver
      *  shows that screen when it opens. */
-    | { status: 'not-ready'; gate: Exclude<ChatAccessGate, 'signed-out'> };
+    | { status: 'not-ready'; gate: Exclude<PlusToolsGate, 'signed-out'> };
 
 export interface PlusToolsAccessInput {
     /** `chatAccessGateAtom`: what stands between the user and a chat. */
-    gate: ChatAccessGate | null;
+    gate: PlusToolsGate | null;
     /** The chat input's model is billed to Beaver credits (`isUsingBeaverCreditsAtom`). */
     usesBeaverModel: boolean;
     /** The "Use Plus Tools with your API key" preference. */

@@ -1,6 +1,5 @@
 /**
- * The sidebar must not offer sign-in while Beaver is still finding out whether
- * the user is signed in.
+ * Local-only chat access gate only blocks input while loading a thread.
  */
 import { describe, expect, it, vi } from 'vitest';
 import { createStore } from 'jotai';
@@ -11,31 +10,17 @@ vi.mock('../../../react/atoms/threads', async () => {
 });
 
 import { chatAccessGateAtom } from '../../../react/atoms/chatAccess';
-import { authLoadingAtom, sessionAtom } from '../../../react/atoms/auth';
-import { isProfileLoadedAtom } from '../../../react/atoms/profile';
+import { isLoadingThreadAtom } from '../../../react/atoms/threads';
 
-const session = { access_token: 'token', user: { id: 'a' } } as any;
-
-describe('chat access gate during sign-in restore', () => {
-    it('reports restoring, not signed out, until the account is initialized', () => {
+describe('chat access gate in local-only mode', () => {
+    it('returns null when no thread load is active', () => {
         const store = createStore();
-        store.set(authLoadingAtom, true);
-        store.set(sessionAtom, null);
-        expect(store.get(chatAccessGateAtom)).toBe('restoring');
+        expect(store.get(chatAccessGateAtom)).toBeNull();
     });
 
-    it('reports signed out once the account is initialized without a session', () => {
+    it('returns loading while a thread is loading', () => {
         const store = createStore();
-        store.set(authLoadingAtom, false);
-        store.set(sessionAtom, null);
-        expect(store.get(chatAccessGateAtom)).toBe('signed-out');
-    });
-
-    it('moves on to connecting as soon as a session is restored', () => {
-        const store = createStore();
-        store.set(authLoadingAtom, false);
-        store.set(sessionAtom, session);
-        store.set(isProfileLoadedAtom, false);
-        expect(store.get(chatAccessGateAtom)).toBe('connecting');
+        store.set(isLoadingThreadAtom, true);
+        expect(store.get(chatAccessGateAtom)).toBe('loading');
     });
 });

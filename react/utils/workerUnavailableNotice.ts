@@ -15,7 +15,7 @@ export function notifyWorkerStartFailure(info: WorkerStartFailureInfo): void {
     if (info.slotName !== 'hot') return;
     if (info.consecutiveFailures < START_FAILURE_POPUP_THRESHOLD) return;
 
-    if (!Zotero.Beaver.background?.claimNotification(
+    if (!Zotero.Beaver.runtime?.claimNotification(
         'worker-unavailable', WORKER_UNAVAILABLE_NOTIFY_INTERVAL_MS,
     )) return;
 

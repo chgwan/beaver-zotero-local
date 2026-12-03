@@ -5,7 +5,6 @@ import { balanceAfterCommitted, type TableFillPricing } from '@beaver/agent-core
 import { costBreakdown, costNotice, costReceipt } from '@beaver/agent-core/run-state/tableCardDraft';
 import {
     balanceShortfall,
-    creditsActionLabel,
     creditsText,
     type AffordablePart,
     type BalanceShortfall,
@@ -14,7 +13,6 @@ import { isImeKeyEvent } from '@beaver/agent-ui/primitives/ime';
 import { profileWithPlanAtom, remainingBeaverCreditsAtom } from '../../../atoms/profile';
 import { committedFillCreditsAtom } from '../../../atoms/tableChatFills';
 import { Icon, InformationCircleIcon, SecurityWarningIcon } from '../../icons/icons';
-import { openPreferencesWindow } from '../../../ui/openPreferencesWindow';
 import { useSurfaceWindow } from '../../../runtime/SurfaceWindowContext';
 
 /** How long the card waits before asking for the prices again after a failure. */
@@ -102,19 +100,7 @@ const refreshedOnFocus = new WeakSet<Event>();
  * the profile only at its next periodic refresh. One focus refreshes once,
  * however many prompts are mounted.
  */
-export function useRefreshBalanceOnFocus(active: boolean): void {
-    const win = useSurfaceWindow();
-    React.useEffect(() => {
-        if (!active) return;
-        const refresh = (event: Event) => {
-            if (refreshedOnFocus.has(event)) return;
-            refreshedOnFocus.add(event);
-            void Zotero.Beaver.account?.refresh(true);
-        };
-        win.addEventListener('focus', refresh);
-        return () => win.removeEventListener('focus', refresh);
-    }, [active, win]);
-}
+export function useRefreshBalanceOnFocus(_active: boolean): void {}
 
 /**
  * A card's balance shortfall for its fill (`balanceShortfall`), live: credits
@@ -163,10 +149,7 @@ export const TableCardFillWarnings: React.FC<TableCardFillWarningsProps> = ({
     shortfall,
     inBody = false,
     refill = null,
-    creditsAction = true,
 }) => {
-    const accountBalance = useAccountCreditBalance();
-    const balance = useCreditBalance();
     const readWarning = costNotice(cost);
     let band: React.ReactNode;
     if (shortfall) {
@@ -175,11 +158,6 @@ export const TableCardFillWarnings: React.FC<TableCardFillWarningsProps> = ({
             <div className="table-card-footer-band table-card-footer-band-error" role={shortfall.blocked ? 'alert' : 'status'}>
                 <Icon icon={SecurityWarningIcon} className="table-card-warning-icon" />
                 <span className="table-card-notice-text">{shortfall.text}</span>
-                {creditsAction && (
-                    <button type="button" className="table-card-warning-action" onClick={() => openPreferencesWindow('billing')}>
-                        {creditsActionLabel(accountBalance ?? balance)}
-                    </button>
-                )}
             </div>
         );
     } else if (refill || readWarning) {

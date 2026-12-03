@@ -41,7 +41,6 @@ import {
     ArrowRightIcon,
     CancelIcon,
     CheckmarkCircleIcon,
-    DollarCircleIcon,
     HelpCircleIcon,
     Icon,
     LibraryIcon,
@@ -60,7 +59,6 @@ import type {
     ApprovalCard,
     BatchCard,
     CompletedCard,
-    CreditCard,
     QuestionCard,
     RunningCard,
     RunStatusPopupCard,
@@ -215,41 +213,6 @@ const ApprovalView: React.FC<{ card: ApprovalCard } & WithBatchProgress> = ({ ca
     </>
 );
 
-const CreditView: React.FC<{ card: CreditCard }> = ({ card }) => (
-    <>
-        <Header
-            card={card}
-            leading={<Mark icon={DollarCircleIcon} className="font-color-secondary" />}
-            detail={<span title={card.title}>{card.title}</span>}
-            detailClassName="font-color-primary"
-        />
-        <div className="beaver-run-status-popup__body font-color-secondary">{card.message}</div>
-        <div className="beaver-run-status-popup__footer">
-            {card.reconnectingLine && <ReconnectingLine text={card.reconnectingLine} />}
-            <div className="flex-1" />
-            <Button
-                variant="outline"
-                style={FOOTER_BUTTON_STYLE}
-                onClick={() => card.onDecide(false)}
-                disabled={card.decideDisabled}
-                title={card.reconnectingLine ? RECONNECT_UNAVAILABLE_TOOLTIP : undefined}
-            >
-                {card.declineLabel}
-            </Button>
-            <Button
-                data-run-status-approve
-                variant="solid"
-                style={FOOTER_BUTTON_STYLE}
-                onClick={() => card.onDecide(true)}
-                disabled={card.decideDisabled}
-                title={card.reconnectingLine ? RECONNECT_UNAVAILABLE_TOOLTIP : undefined}
-            >
-                {card.approveLabel}
-            </Button>
-        </div>
-    </>
-);
-
 /**
  * The batch is approved right here, with the same card the composer shows
  * for it: the backend's title, scope, goal and warnings, the coverage choice,
@@ -377,7 +340,6 @@ const CardView: React.FC<{ card: RunStatusPopupCard } & WithBatchProgress> = ({ 
     switch (card.kind) {
         case 'running': return <RunningView card={card} batchProgress={batchProgress} />;
         case 'approval': return <ApprovalView card={card} batchProgress={batchProgress} />;
-        case 'credit': return <CreditView card={card} />;
         case 'batch': return <BatchView card={card} />;
         case 'question': return <QuestionView card={card} />;
         case 'completed': return <CompletedView card={card} />;

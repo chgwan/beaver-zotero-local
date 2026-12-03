@@ -6,25 +6,29 @@ from this repo to run inside Zotero.
 
 ## Commands
 
-| Task | Command |
-|------|---------|
-| Dev build (also packs `beaver.xpi`, runs `tsc --noEmit` + both package gates) | `npm run build:dev 2>&1` |
-| Production build | `npm run build` |
-| Hot-reload dev loop | `npm start` (`zotero-plugin serve` + webpack watch) |
-| Typecheck | `npx tsc --noEmit` |
-| Package gates | `npm run typecheck:core` · `npm run typecheck:ui` |
-| Lint / format | `npm run lint:check` · `npm run lint:fix` |
-| Unit tests (no Zotero) | `npm test` · `npm run test:watch` |
-| Live / integration tests (running Zotero) | `npm run test:live` · `npm run test:integration` |
-| Single test file / name | `npx vitest run tests/unit/<path>.test.ts` · `npx vitest run -t "returns empty"` |
+| Task                                                                                          | Command                                                                                                    |
+| --------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| Dev build (also packs `beaver-local.xpi`, runs `tsc --noEmit` + package gates + bundle check) | `npm run build:dev 2>&1`                                                                                   |
+| Production build (outputs `.scaffold/build/beaver-local.xpi`)                                 | `npm run build`                                                                                            |
+| Hot-reload dev loop                                                                           | `npm start` (`zotero-plugin serve` + webpack watch)                                                        |
+| Typecheck                                                                                     | `npx tsc --noEmit`                                                                                         |
+| Package gates                                                                                 | `npm run typecheck:core` · `npm run typecheck:ui` · `npm run typecheck:export` · `npm run typecheck:local` |
+| Bundle boundary check                                                                         | `npm run check:bundle`                                                                                     |
+| Lint / format                                                                                 | `npm run lint:check` · `npm run lint:fix`                                                                  |
+| Unit tests (no Zotero)                                                                        | `npm test` · `npm run test:watch`                                                                          |
+| Live / integration tests (running Zotero)                                                     | `npm run test:live` · `npm run test:integration`                                                           |
+| Single test file / name                                                                       | `npx vitest run tests/unit/<path>.test.ts` · `npx vitest run -t "returns empty"`                           |
 
 Notes:
 
 - `tsconfig.json` covers `src/`, `react/`, `typings/` only — **`tsc --noEmit` never
   typechecks `tests/`**. A broken test contract passes typecheck; run the suites. A
   `vi.mock()` path that no longer resolves is a silent no-op, not an error.
-- Every `build*` script starts with `copy:agent-ui-css` and ends with both package gates.
-  `npm start` runs the copy step before the watchers, then keeps it watching.
+- Every `build*` script starts with `copy:agent-ui-css` and ends with all four package
+  gates (`typecheck:core`, `typecheck:ui`, `typecheck:export`, `typecheck:local`) plus
+  `check:bundle`. `npm start` runs the copy step before the watchers, then keeps it watching.
+- Legacy cloud/CLI scripts (`build:staging`, `build-react:staging`, `beaver-extract`,
+  `typecheck:cli`, `test:cli-smoke`) have been removed.
 - **Never create commits** unless explicitly asked.
 
 ### Dependencies and install scripts
@@ -48,27 +52,28 @@ verify them. The unit tests' SQLite doubles use Node's built-in `node:sqlite`
 ### Build vs. watch — do not mix them
 
 **Never run `npm run build:dev` while `npm start` is running.** `build:dev` calls
-`zotero-plugin build`, which rebuilds `.scaffold/build` in *build* mode and omits
+`zotero-plugin build`, which rebuilds `.scaffold/build` in _build_ mode and omits
 `bootstrap.js`. The serve process manages that same directory and templates its own
 `bootstrap.js` into it, so a manual build removes it and the next reload fails with
 `Plugin ... is missing bootstrap method 'startup'` — the React panes never mount. With
 `npm start` up, rely on its hot-reload. To recover a clobbered directory without
 restarting the watcher, `touch addon/bootstrap.js` so the serve re-templates it.
 
-`npm start` hot-reloads the *whole* plugin on every save: it re-registers
+`npm start` hot-reloads the _whole_ plugin on every save: it re-registers
 `chrome://beaver/...`, re-runs `onMainWindowLoad()`, and re-mounts the React roots.
 Consequences:
 
 - **Reload churn invalidates `chrome://` workers mid-flight.** The MuPDF worker is
   `new Worker("chrome://beaver/content/scripts/mupdf-worker.js")`; a reload during an
-  extraction invalidates that URL, so the worker fails to *load* (empty `onerror`) and
+  extraction invalidates that URL, so the worker fails to _load_ (empty `onerror`) and
   respawns into the still-reloading URL — a respawn storm. Check
   `/beaver/test/worker-stats` (`hasWorker:false`, climbing `spawnCount`/`retryCount`) and
   recover with a clean build + reload. This is not the poison-PDF path the worker hardens
   against.
 - **Don't edit source while a live/integration run is extracting.**
 - Hot reload only refreshes the bundles and UI, not global state that survives a window
-  reload (DB, Supabase, services). Startup-only wiring needs a full plugin reload.
+  reload (DB, SQLite thread store, plugin services). Startup-only wiring needs a full
+  plugin reload.
 - **`@beaver/agent-ui`'s stylesheets ship as generated copies.** `npm start` runs
   `watch:agent-ui-css`, which re-copies a sheet into `addon/content/styles/` whenever its
   source changes (an edit, a merge, a checkout), so every rebuild ships the current
@@ -78,14 +83,16 @@ Consequences:
   render against old rules. Reload once more or restart Zotero before treating a layout
   bug as real.
 
-## Source layout: four roots, two bundles
+## Source layout: six roots, two bundles
 
-| Root | Bundled by | Entry → output |
-|------|-----------|----------------|
-| `src/` | esbuild | `src/index.ts` → `content/scripts/beaver.js` — lifecycle, hooks, database, services |
-| `react/` | webpack | `react/index.tsx` → `content/reactBundle.js` — React UI and per-window Jotai store (account/auth live on `addon.account`) |
-| `packages/agent-core/` | both (compiled from source) | consumed as `@beaver/agent-core/<subpath>` |
-| `packages/agent-ui/` | webpack only (compiled from source) | consumed as `@beaver/agent-ui/<subpath>`; its `src/theme/*.css` is copied into `addon/content/styles/` by `scripts/copy-agent-ui-css.mjs` |
+| Root                     | Bundled by                          | Entry → output                                                                                                                                                           |
+| ------------------------ | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `src/`                   | esbuild                             | `src/index.ts` → `content/scripts/beaver.js` — lifecycle, hooks, SQLite DB & `LocalThreadStore`, services, MCP server, artifacts/tables                                  |
+| `react/`                 | webpack                             | `react/index.tsx` → `content/reactBundle.js` — React UI and per-window Jotai store (no login/auth; runs under `LOCAL_USER_ID`)                                           |
+| `packages/agent-core/`   | both (compiled from source)         | consumed as `@beaver/agent-core/<subpath>`                                                                                                                               |
+| `packages/agent-ui/`     | webpack only (compiled from source) | consumed as `@beaver/agent-ui/<subpath>`; its `src/theme/*.css` is copied into `addon/content/styles/` by `scripts/copy-agent-ui-css.mjs`                                |
+| `packages/agent-export/` | both (compiled from source)         | consumed as `@beaver/agent-export/<subpath>` — note, HTML, Markdown, DOCX, and XLSX export (`npm run typecheck:export`)                                                  |
+| `packages/agent-local/`  | both (compiled from source)         | consumed as `@beaver/agent-local/<subpath>` — local `LocalAgentService`, provider adapters, scholarly/web search, budget & history scrubbing (`npm run typecheck:local`) |
 
 **The two bundles cannot import from each other.** The plugin compiles the webpack bundle
 once and runs it in each renderer window (`src/ui/rendererBundle.ts`, with a `<script>` tag
@@ -107,8 +114,9 @@ live in `typings/global.d.ts`.
 ### Shared code across bundles
 
 Before moving or reusing a helper, check its full import chain. An esbuild-safe module must
-not value-import `react/*`, the Jotai store/atoms, popup utilities, `supabaseClient`, or
-anything that pulls them in transitively.
+not value-import `react/*`, the Jotai store/atoms, popup utilities, or anything that pulls
+them in transitively. Keep `process.env` out of source code (`build-env.mjs` defines only
+`'process.env.WEBAPP_BASE_URL': JSON.stringify('')` with no `.env.*` or cloud vars).
 
 Organize shared code by domain, not by caller (document extraction under
 `src/services/documentExtraction/`, not under `agentDataProvider/` or a generic utils file).
@@ -118,9 +126,13 @@ webpack-side caller via a callback or wrapper.
 
 ## `packages/agent-core` — the client-agnostic core
 
-The wire protocol and its type closure (`protocol/`, `transport/`, `run-state/`, `types/`,
-`agents/`, `citations/`, `identity/`, `platform/`, `extract/`) live here and are imported as
-`@beaver/agent-core/<subpath>` from `src/`, `react/`, and `tests/`.
+The wire protocol, run-state projection, and shared types (`protocol/`, `run-state/`,
+`types/`, `agents/`, `citations/`, `identity/`, `platform/`, `extract/`, `layouts/`,
+`transport/` shared helpers) live here and are imported as `@beaver/agent-core/<subpath>`
+from `src/`, `react/`, and `tests/`. Cloud auth, billing, and Beaver server HTTP/WebSocket
+clients are removed; local runs enter through `LocalAgentService` (`@beaver/agent-local`)
+and persistent local chat history lives in `src/services/threads/localThreadStore.ts`
+backed by `<Zotero Data Directory>/beaver.sqlite`.
 
 - **Import by package specifier, never by relative path**, and never re-add a copy of a
   moved module under `src/`/`react/`. Resolution is wired for tsc (root `paths`), webpack,
@@ -193,7 +205,7 @@ Shared render components reach client-specific behavior only through
 - **Data boundary** — everything needed to render must arrive self-contained in
   message/run history or hydrated metadata, adapted at the boundary (`react/atoms/threads.ts`,
   `agentRunAtoms`), never fetched live from Zotero at render time.
-- Client-specific *components* are also provided by the host (`components` slice) rather than
+- Client-specific _components_ are also provided by the host (`components` slice) rather than
   imported by shared code, so the dependency arrow stays shared → host interface.
 
 Applying it to a new surface: make the render data self-contained at the boundary → extract a
@@ -224,10 +236,10 @@ rendered surface, or `ownerDocument.defaultView`. Context reads use `getContextW
 originless user commands resolve a destination once with `resolveChatWindow()`. Never use
 `getMainWindow()` to infer the origin of a local interaction.
 
-| Mount point | Location | Component |
-|-------------|----------|-----------|
-| `#beaver-react-root-sidebar` | active `#zotero-item-pane` on a library tab, `#zotero-context-pane` on any other (main window) | `<MainSidebar />` |
-| `#beaver-pane-window` | separate Beaver window | `<WindowSidebar />` (`isWindow={true}`) |
+| Mount point                  | Location                                                                                       | Component                               |
+| ---------------------------- | ---------------------------------------------------------------------------------------------- | --------------------------------------- |
+| `#beaver-react-root-sidebar` | active `#zotero-item-pane` on a library tab, `#zotero-context-pane` on any other (main window) | `<MainSidebar />`                       |
+| `#beaver-pane-window`        | separate Beaver window                                                                         | `<WindowSidebar />` (`isWindow={true}`) |
 
 A main window renders **one** sidebar. On a tab switch `react/ui/UIManager.ts` moves its
 element (`#beaver-pane-sidebar`) to the other pane instead of rendering a second copy, so the
@@ -259,39 +271,37 @@ hooks (auth, tab tracking, …).
   events use `addon.runtime.publish` / `subscribeWindow`; closing a window synchronously
   revokes its subscriptions. Never send foreign atom objects or read another window's store.
 
-### Instance account and preferences
+### Instance library scope, local chat history, and preferences
 
-The plugin owns account state for the app lifetime: the only Supabase client, encrypted
-storage, token refresh, profile, library exclusions, entitlements, native preference
-observation, and user-scoped realtime (`addon.account`, `addon.preferences`). Windows do not
-construct or dispose a Supabase client.
+Beaver Local is purely local-only: there is no Beaver account, login, `@supabase/supabase-js`,
+or Beaver backend server. UI and background code execute under `LOCAL_USER_ID` (`'local'`)
+with `userAtom === null`; every chat surface (Recent Chats, `zotero://beaver` deep links,
+reader actions, Preferences, and startup interrupted-thread recovery) operates without an
+authenticated session.
 
-That owner is the API windows use. Mutations (sign-in/out, exclusions, persisted account
-prefs, profile refresh) go through instance commands. Renderers subscribe to snapshots and
-realtime; they do not poll `getSnapshot()` from components. Background / esbuild code never
-reads Jotai — it uses the same owner via `Zotero.Beaver` (searchable library ids, OCR and
-search-index flags).
+`addon.account` (`LocalInstanceOwner` in `src/services/libraryScope.ts`) owns local library
+exclusions (`localExcludedLibraries` preference) synchronously and publishes
+`searchableLibraryIds` on `Zotero.Beaver`. `addon.preferences` owns native preference
+observation; local preference atoms follow its revision. Windows do not manage remote auth
+state, realtime channels, or cloud background workers.
 
-Each window's Jotai store is a projection so React can re-render. Profile and auth atoms are
-read-only copies filled by `attachAccountProjection` (`react/runtime/accountProjection.ts`).
-Do not write those atoms from components. Window-local state stays local: composer drafts,
-unsaved settings editors, chat model selection. Account replacement clears some of that
-state; same-user token refresh preserves drafts and history.
+Persistent cross-window chat history lives in `<Zotero Data Directory>/beaver.sqlite`
+(`local_threads`, `local_runs`, `local_thread_items`) managed by `addon.localThreadStore`
+(`LocalThreadStore`) and exposed to windows via `Zotero.Beaver.threads` (`ThreadRepository`):
 
-Renderers register `setCredentialAdapter` and `setSupabaseClientProvider` so the webpack
-copy of agent-core talks to the instance client. Shared hosts that omit those adapters
-retain the core's existing storage and refresh-policy behavior. Subscribe before mounting,
-apply only newer generation/revision snapshots, and unregister on window detach. HTTP
-requests check the account generation before dispatch/retry and after body parsing.
-Classify errors with the structural helpers in `apiErrors`, since bundle constructors are
-distinct. Library exclusions apply immediately and invalidate older reads before the
-backend save. `addon.preferences` owns native preference observation; local preference
-atoms follow its revision.
+- Threads auto-title from the first user prompt (up to 60 characters via
+  `DEFAULT_TITLE_MAX_LEN = 60`) without overwriting manual user renames.
+- Supported operations: Rename, Pin/Unpin, Delete, Open in Window, Search/filter (by title or
+  referenced Zotero items), and cross-window view invalidation.
+- Reloading and replaying persisted runs scrubs content referencing newly excluded libraries
+  before placing messages back into model context.
 
-`addon.account.realtime` owns shared thread and provider-wake channels. Renderers subscribe
-through its listener API and release only their own listener on cleanup; never unsubscribe
-a shared SDK channel from a renderer. The final listener releases the channel, and account
-revocation clears listeners before late events can reach another account.
+Preserved local capabilities include write actions & approval cards (`addon.libraryOperations`,
+`addon.mutations`), chat/report exports (`addon.exporter`, `@beaver/agent-export`), review
+tables & Word protocol (`src/services/artifacts/`), MCP server (`src/services/mcpService.ts`),
+and MuPDF WASM PDF/EPUB extraction (`addon.documents`, `read_attachment`). Cloud OCR,
+remote semantic search, background OCR/embedding queues, and `beaver-extract` CLI/node/debug
+tooling have been removed.
 
 ### Library mutations
 
@@ -307,7 +317,7 @@ table locks after the instance queue. See [library mutation ownership](docs/libr
 
 On macOS, closing the last window does not quit Zotero. `onMainWindowUnload()`
 (`src/hooks.ts`) handles three cases: another window remains, the last window closes while the
-app runs (window-specific cleanup only — DB, Supabase, services stay alive), and the app
+app runs (window-specific cleanup only — DB and plugin services stay alive), and the app
 quitting (full global cleanup behind the `isAppQuitting || isAppShuttingDown` guard).
 
 **`onMainWindowLoad()` must fully re-bootstrap the UI from scratch** — never assume
@@ -325,7 +335,7 @@ Anything that must span windows or outlive one goes on the **`Zotero` global**
 and die with it. Never park shared state on `window`: on macOS the last window can close while
 the app runs, and a second main window loads its own React bundle.
 
-**But the slot outlives the realm.** A `Zotero.__beaver*` value created by a *window's* webpack
+**But the slot outlives the realm.** A `Zotero.__beaver*` value created by a _window's_ webpack
 bundle survives that window. Chrome windows share the system compartment, so the object stays
 readable (no "can't access dead object"), yet anything realm-bound is inert — a `setTimeout`
 scheduled from a closed window never fires — and the reference pins the dead window's realm
@@ -336,9 +346,6 @@ scheduled from a closed window never fires — and the reference pins the dead w
 - MuPDF clients and shared extraction closures belong to `addon.documents`. Worker
   construction uses a system module, and watchdogs use `Timer.sys.mjs`; neither depends
   on a main window. Never construct a renderer-owned client for a shared worker slot.
-  `addon.background` owns embedding/OCR/fulltext lanes, observers, reconciliation,
-  status reads and notification claims. Renderers only subscribe or issue commands.
-  See [document and background runtime](docs/document-runtime.md).
 - Same rule for callbacks handed to app-lifetime Zotero registries (`Zotero.Notifier` observers,
   `Zotero.Prefs` observers): unregister them on their window's unload.
 
@@ -369,7 +376,10 @@ scope (WebSocket handlers, background tasks). Collect results yourself, by colum
 const results: { itemID: number; value: string }[] = [];
 await Zotero.DB.queryAsync(sql, params, {
     onRow: (row: any) => {
-        results.push({ itemID: row.getResultByIndex(0), value: row.getResultByIndex(1) });
+        results.push({
+            itemID: row.getResultByIndex(0),
+            value: row.getResultByIndex(1),
+        });
     },
 });
 ```
@@ -382,7 +392,7 @@ Code must run on Zotero 7–10 and Zotero 11. Prefer feature detection; if you m
 use `Zotero.platformMajorVersion` (140 on Zotero 10, 153 on Zotero 11), never `Zotero.version`.
 
 - **Boolean XUL attributes** (`hidden`, `collapsed`, `selected`, `disabled`, `checked`) are
-  presence-based: `setAttribute(x, 'false')` turns them *on*. Use `removeAttribute` /
+  presence-based: `setAttribute(x, 'false')` turns them _on_. Use `removeAttribute` /
   `toggleAttribute`.
 - **No inline handlers** in chrome documents (`on*=` attributes, `setAttribute('on…')`,
   inline `<script>`); the chrome CSP blocks them. Use `addEventListener`.
@@ -420,30 +430,29 @@ entries takes over the id, and so the command, of the entry it displaces.
   (`src/modules/zoteroMenuIntegrity.ts`). `/beaver/test/menu-integrity` runs the same check
   over repeated openings for live tests.
 
-## Library exclusions (enforce in every data / write / index path)
+## Library exclusions (enforce in every data / write / scrub path)
 
 Users can exclude Zotero libraries in Beaver Preferences. Exclusion is an access-control
 boundary for data leaving the user's computer and for Beaver-initiated operations: Beaver
-must not send excluded-library data to the backend or an LLM, index it remotely, expose it in
-an agent response or model context, or modify the excluded library. Exclusions live on
-`profile.excluded_libraries`.
+must not send excluded-library data to an LLM, expose it in an agent response or model
+context, or modify the excluded library. Exclusions live in the `localExcludedLibraries`
+preference (`LocalInstanceOwner` in `src/services/libraryScope.ts`).
 
 Local enumeration and metadata lookup are allowed when needed to implement the UI or enforce
 this boundary. In particular, `Zotero.Libraries.getAll()` is safe to use locally. Filter to
 the searchable-library set before results, library metadata, item data, or derived data can
-enter an agent response, model context, remote request, index, or mutation path. Do not expose
-an excluded library's existence or name to the model merely because a loose name lookup
-matched it.
+enter an agent response, model context, remote request, or mutation path. Do not expose an
+excluded library's existence or name to the model merely because a loose name lookup matched
+it.
 
-Exclusion is **not** a UI restriction. Threads that already reference an excluded library keep
-working — history renders, and the user may click a reference to reveal or open the item.
-Render paths, view models, preview components, and reveal/open click handlers may resolve
-library references and perform local lookups to enrich persisted history, and must **not** be
-gated with `isLibrarySearchable` / `checkLibraryExcluded`.
+Exclusion is **not** a UI restriction for existing thread rows: thread metadata still renders
+and the user may reveal or open an item locally, while `react/atoms/threads.ts` (`scrubThreadRunsHistory`)
+scrubs excluded-library tool calls, tool returns, and attached items from persisted runs when
+reloading and replaying history into a live conversation.
 
-Single source of truth: `addon.account` (`src/services/instanceAccount.ts`). It publishes
-fail-closed scope and entitlements synchronously; `searchableLibraryIdsAtom` is a local UI
-projection. Helpers in
+Single source of truth: `addon.account` (`LocalInstanceOwner` in
+`src/services/libraryScope.ts`). It publishes fail-closed scope synchronously;
+`searchableLibraryIdsAtom` is a local UI projection. Helpers in
 `src/services/agentDataProvider/utils.ts`: `checkLibraryExcluded(libraryId)` (returns
 `{ message }` or `null`; also `null` for a nonexistent library so the caller's own not-found
 path handles bad refs), `isLibrarySearchable`, `getSearchableLibraryIds`,
@@ -458,60 +467,52 @@ Gate **before** the item lookup / read / mutation:
 - **Search / list / browse**: scope agent-visible results to `getSearchableLibraryIds()` /
   `validateLibraryAccess(...)`. Local `Zotero.Libraries.getAll()` enumeration and local reads
   are allowed, but excluded libraries must be filtered out before anything is returned to the
-  agent, included in model context, indexed remotely, or otherwise sent off-device.
+  agent or included in model context.
 - **Context funnels** that stage items for a run (selection, prompt variables, reader
   auto-attach): filter by `searchableLibraryIds` directly — do not rely on cached item
   validation, since an un-validated item reads as allowed.
-
-The backend passes `library_excluded` / `library_not_searchable` straight to the model; keep
-that pass-through.
+- **History replay**: scrub persisted excluded-library runs in `react/atoms/threads.ts` before
+  replaying them to `LocalAgentService`.
 
 ## Tests
 
 Three tiers — **`tests/README.md` has the details, templates, and shared-state caveats.**
 
-| Tier | Dir | Pattern | Zotero? | Config |
-|------|-----|---------|---------|--------|
-| Unit | `tests/unit/` | `*.test.ts` | No | `vitest.config.ts` |
-| Live | `tests/live/` | `*.live.test.ts` | Yes | `vitest.live.config.ts` |
-| Integration | `tests/integration/` | `*.integration.test.ts` | Yes | `vitest.integration.config.ts` |
+| Tier        | Dir                  | Pattern                 | Zotero? | Config                         |
+| ----------- | -------------------- | ----------------------- | ------- | ------------------------------ |
+| Unit        | `tests/unit/`        | `*.test.ts`             | No      | `vitest.config.ts`             |
+| Live        | `tests/live/`        | `*.live.test.ts`        | Yes     | `vitest.live.config.ts`        |
+| Integration | `tests/integration/` | `*.integration.test.ts` | Yes     | `vitest.integration.config.ts` |
 
-- Live and integration tests hit Beaver's dev HTTP endpoints on a running, **logged-in**
-  Zotero, and share one instance.
+- Live and integration tests hit Beaver's dev HTTP endpoints on a running Zotero instance and
+  share one instance (using `LOCAL_USER_ID` — no login needed).
 - **"N skipped, exit 0" is not a pass.** Live suites skip themselves when the instance is
   unreachable. Read the `Tests` line. Setting `ZOTERO_HTTP_PORT` pins the run to that instance
-  and turns an unreachable/logged-out instance into a hard failure.
+  and turns an unreachable instance into a hard failure.
 - Vitest does not load `.env`; pass `ZOTERO_HTTP_PORT` explicitly.
 - **Don't pipe a live run through `tail`/`head`** — the pipe buffers the whole run (~5 min).
   Redirect to a file and read that.
 - Unit-test essentials: `MockDBConnection` (`node:sqlite`) for real SQLite semantics,
-  `tests/helpers/factories.ts` for items, `vi.clearAllMocks()` in `beforeEach`, and transitive
-  mocks (`supabaseClient`, `zoteroUtils`, `react/atoms/profile`, `react/store`) for anything
-  importing `agentDataProvider`. Behavior-driven test names.
+  `tests/helpers/factories.ts` for items, `vi.clearAllMocks()` in `beforeEach`, and mocks for
+  `zoteroUtils` / `react/atoms/profile` / `react/store` when testing `agentDataProvider`.
+  Behavior-driven test names.
 
-## Development and staging HTTP endpoints
+## Development HTTP endpoints
 
-Development and staging builds register endpoints under `/beaver/test/*` (see
-`src/services/localEndpoints/http.ts`) for inspecting extraction, cache, and run state without
-driving the UI:
+Development builds (or builds with the `localEndpointsEnabled` preference toggled on) register
+endpoints under `/beaver/test/*` (see `src/services/localEndpoints/http.ts`) for inspecting
+extraction, cache, and run state without driving the UI:
 
 ```bash
 curl -sS -X POST http://127.0.0.1:<port>/beaver/test/<name> \
   -H 'Content-Type: application/json' -d '{}'
 ```
 
-Staging builds also enable in-memory Zotero debug capture at plugin startup, without
-changing the profile's logging preferences. Production builds do not enable these
-diagnostics.
-
-The endpoints are registered by `addon.localEndpoints` and gated on authentication, so **they exist
-only once Beaver is logged in on that instance**, including with zero windows. UI commands
-accept `windowId` and resolve it once at entry; a missing or closing target returns
+Production builds keep these test endpoints disabled by default. UI commands accept
+`windowId` and resolve it once at entry; a missing or closing target returns
 `window_unavailable`. Enumerate stable ids with `/beaver/test/window-runtime` and
-`{ command: 'list' }`. `/connector/ping` answering while
-`/beaver/test/ping` 404s means "logged out", not "wrong port". Zotero's HTTP port is not
-necessarily the default `23119` — read it at runtime (`Zotero.Server.port`) or from the
-worktree metadata below.
+`{ command: 'list' }`. Zotero's HTTP port is not necessarily the default `23119` — read it
+at runtime (`Zotero.Server.port`) or from the worktree metadata below.
 
 ## Working in a git worktree
 
@@ -524,10 +525,10 @@ since saves under a watcher can interrupt in-flight HTTP/RDP/worker work.
 
 Agents often do **not** create it themselves:
 
-| How you got here | What to do |
-|------------------|------------|
+| How you got here                                               | What to do                                                                                                                                                |
+| -------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Tooling already opened a worktree (e.g. `.claude/worktrees/…`) | You are already in it. **Do not** run `git worktree add` — the checkout exists but is usually bare (no `node_modules`, no isolated Zotero). Bootstrap it. |
-| Nothing exists yet and the user asked for a worktree | Create + bootstrap with `setup-worktree.sh`. |
+| Nothing exists yet and the user asked for a worktree           | Create + bootstrap with `setup-worktree.sh`.                                                                                                              |
 
 If `$PWD` is already a linked worktree and not the main repo, treat it as the target.
 
@@ -597,10 +598,10 @@ curl -sS -X POST "http://127.0.0.1:$HTTP/beaver/test/ping" -H 'Content-Type: app
 guess or re-derive. A port must also be free on the machine: Zotero does not fall back, it
 logs an error and runs with **no HTTP server at all**, which looks like a broken plugin.
 
-| Goal | How |
-|------|-----|
-| Live / integration tests | `ZOTERO_HTTP_PORT=<http> npm run test:live` (from the worktree) |
-| Dev endpoints | `POST http://127.0.0.1:<http>/beaver/test/...` |
+| Goal                        | How                                                                                      |
+| --------------------------- | ---------------------------------------------------------------------------------------- |
+| Live / integration tests    | `ZOTERO_HTTP_PORT=<http> npm run test:live` (from the worktree)                          |
+| Dev endpoints               | `POST http://127.0.0.1:<http>/beaver/test/...`                                           |
 | One-off JS on that instance | `node scripts/worktree/zotero-rdp-exec.mjs <rdpPort> zotero_execute_js '{"code":"..."}'` |
 
 Multiple Zotero instances coexist because `zotero-plugin.config.ts` sets
@@ -609,40 +610,17 @@ Multiple Zotero instances coexist because `zotero-plugin.config.ts` sets
 `.worktree-meta.json`, `.mcp.json`, and the worktree log files are git-excluded and never
 reach other worktrees.
 
-### Pair a worktree with its own backend
+### Local-only build configuration
 
-Only is working on both a backend and frontend in a worktree or when requested by the user, 
-start the backend from its corresponding backend checkout on an unused loopback port
-(separate from Zotero's HTTP/RDP ports and the main backend's port):
-
-```bash
-uv run uvicorn app.main:app --host 127.0.0.1 --port 8001
-```
-
-In the Zotero worktree, put `BEAVER_DEV_BACKEND_URL=http://127.0.0.1:8001` in
-`.env.development.local` (git-ignored, local to that checkout), then run
-`scripts/worktree/worktree-zotero.sh reload`. For a one-off build/reload, prefix the
-command with `BEAVER_DEV_BACKEND_URL=http://127.0.0.1:8001` instead; the shell value
-wins. This overrides the API origin in **both bundles**, including HTTP and WebSocket
-clients, only when both build mode and `BUILD_ENV` are `development`. Production and
-staging ignore it. Only HTTP(S) loopback origins are accepted; auth/Supabase settings
-stay as configured, so this isolates the backend process, not its database or account.
-
-Changing/removing the override requires rebuilding and reloading the plugin. With a
-watcher, stop it before changing configuration and restart it afterwards. Remove the
-local override (or use an empty shell value) and rebuild/reload to restore the default.
-
-Prefer no backend reload for repeatable test runs. Add `--reload --reload-dir app` for
-backend editing when useful; a reload interrupts active requests/sockets. **Stop the
-backend you started when finished**, including its reload supervisor/worker, and verify
-its port is released. Keep its terminal/process handle so cleanup targets only that
-worktree's backend.
+Beaver Local uses no `.env.*` files, no `BEAVER_DEV_BACKEND_URL`, and no Beaver backend server.
+`build-env.mjs` injects only `'process.env.WEBAPP_BASE_URL': JSON.stringify('')`; configured
+LLM endpoints and API keys are stored inside Zotero preferences.
 
 ### Cloned databases
 
 Zotero runs its databases in WAL mode and truncates the WAL on a clean shutdown, so a non-empty
 WAL at startup means "unclean" and triggers a full integrity check before the UI is usable.
-Copying a *running* Zotero's data dir always produces that state.
+Copying a _running_ Zotero's data dir always produces that state.
 `scripts/worktree/lib/zotero-clone.sh` checkpoints each cloned `*.sqlite` at clone time, so
 failures surface during setup (`(dropped) <db>` = mismatched WAL discarded, clone intact but
 possibly missing the newest changes; `(FAILED) zotero.sqlite` = re-run after quitting the
@@ -663,30 +641,21 @@ source Zotero). `fix-db` applies the same treatment to an already-created clone.
   closes the field mid-word. Cover it with a test that dispatches the key with
   `isComposing: true`.
 
-## Deprecated — do not build on
+### Independent chat windows and local persistence
 
-- The backend still attaches a frozen legacy `plan` object to the profile for older
-  clients. This client neither types nor reads it: use `profile.credit_plan` and the
-  backend-computed entitlements (`has_ocr_access`, `has_search_index_access`).
+The standalone window survives main-window closure. Its context follows activation of a live
+main window and becomes empty when none remain. Rebinding replaces context observers,
+preserving its chat and explicit attachments. Preferences borrows the actual initiating
+renderer and closes with it. Use `BeaverUIFactory.commandBeaverWindow` with `open-chat`;
+commands pass persisted thread ids, never stores or atoms.
 
+Ordinary window opening only focuses it. Explicit chat opening preserves a same-chat draft,
+confirms replacement of user-authored drafts, never stops a response in the destination, and
+commits guarded loads only while the destination and draft are unchanged. Automatic selection
+attachments retain their origin and do not count as user drafts.
 
-### Independent chat windows and admission
-
-The standalone survives main-window closure. Its context follows activation of a live main
-window and becomes empty when none remain. Rebinding replaces context observers, preserving
-its chat and explicit attachments. Preferences borrows the actual initiating renderer and
-closes with it. Use `BeaverUIFactory.commandBeaverWindow` with `open-chat`; commands pass
-persisted thread ids, never stores or atoms.
-Ordinary window opening only focuses it. Explicit chat opening requires settled history,
-preserves a same-chat draft, and confirms replacement of user-authored drafts. It never
-stops a response in the destination; guarded loads commit only while the destination and
-draft are unchanged. Automatic selection attachments retain their origin and do not count
-as user drafts.
-
-Chat execution requires server admission v1. Every request carries `expected_tail_run_id`,
-including an explicit null for empty history. History retains the server tail and reservation
-activity independently of rendered run status. Busy/unknown activity blocks writes and is
-polled with bounded backoff. Admission conflicts preserve drafts and require explicit refresh
-and retry, never automatic resubmission. Stop-and-retry retains its lock through settlement,
-reconciles saved history before truncation, and refuses unseen successors. Canceling the undo
-confirmation leaves the stopped response stopped.
+Cross-window persistence uses `Zotero.Beaver.threads` (`ThreadRepository` + `LocalThreadStore`
+in `<Zotero Data Directory>/beaver.sqlite`) and `Zotero.Beaver.presence` (`ThreadPresence`).
+Retries and edited-prompt regenerations commit locally via synchronous `truncateLocalRuns`
+before executing optional undo operations and starting the replacement `LocalAgentService`
+run; canceling the undo confirmation leaves the stopped response stopped.

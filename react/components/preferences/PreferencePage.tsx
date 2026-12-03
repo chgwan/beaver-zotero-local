@@ -1,27 +1,19 @@
 import { usePreference } from '../../hooks/usePreference';
-import React, { useState, useCallback, useMemo } from "react";
-import { useAtom, useAtomValue } from 'jotai';
-import { logoutAtom, userAtom } from '../../atoms/auth';
+import React, { useCallback, useMemo } from "react";
+import { useAtom } from 'jotai';
 import { getPref, setPref } from '../../../src/utils/prefs';
-import { UserIcon, LogoutIcon, SettingsIcon, Icon, SearchIcon, LockIcon, KeyIcon, ZapIcon, ToolsIcon, DollarCircleIcon } from '../icons/icons';
-import { useSetAtom } from 'jotai';
+import { SettingsIcon, Icon, SearchIcon, LockIcon, KeyIcon, ZapIcon, ToolsIcon } from '../icons/icons';
 import { runStatusPopupEnabledAtom } from '../../atoms/runStatusPopup';
-import { profileWithPlanAtom, creditPlanAtom, hasCreditPlanAtom } from "../../atoms/profile";
 import { activePreferencePageTabAtom } from "../../atoms/ui";
 import { logger } from "@beaver/agent-core/platform/logger";
 import { isDiffPreviewSupported } from "../../utils/noteEditorDiffPreview";
-import { accountService } from "@beaver/agent-core/transport/clients/accountService";
 import {SettingsGroup, SettingsRow, SectionLabel, PageHeader} from "./components/SettingsElements";
 import ActionsPreferenceSection from "./ActionsPreferenceSection";
-import BillingSection, { formatPlanName } from "./BillingSection";
 import ApiKeysSection from "./ApiKeysSection";
 import AdvancedSection from "./AdvancedSection";
 import PermissionsSection from "./PermissionsSection";
 import LibraryAccessList from "./LibraryAccessList";
-import BackgroundProcessingSection from "./BackgroundProcessingSection";
-import CloudFeaturesBanner from "./CloudFeaturesBanner";
 import { chatLineSpacingAtom, CHAT_LINE_SPACING, type ChatLineSpacing } from '../../atoms/preferences';
-import { localModeEnabledAtom } from '../../atoms/localMode';
 import { isPreferenceTabVisible, resolvePreferenceTab, type VisiblePreferencePageTab } from './preferenceTabs';
 
 interface PreferenceTabDefinition {
@@ -33,12 +25,7 @@ interface PreferenceTabDefinition {
 }
 
 const PreferencePage: React.FC = () => {
-    const [user] = useAtom(userAtom);
     const [lineSpacing, setLineSpacing] = useAtom(chatLineSpacingAtom);
-    const logout = useSetAtom(logoutAtom);
-
-    // --- User profile ---
-    const profileWithPlan = useAtomValue(profileWithPlanAtom);
 
     // --- State for Preferences ---
     const [citationFormat, setCitationFormat] = usePreference(() => getPref('citationFormat') === 'numeric');
@@ -54,18 +41,7 @@ const PreferencePage: React.FC = () => {
     const [focusResponseForScreenReaders, setFocusResponseForScreenReaders] = usePreference(() => getPref('focusResponseForScreenReaders'));
     const [showDiffPreview, setShowDiffPreview] = usePreference(() => getPref('showDiffPreviewInNoteEditor') !== false);
     const diffPreviewSupported = isDiffPreviewSupported();
-    const [consentToShare, setConsentToShare] = useState(() => profileWithPlan?.consent_to_share || false);
-    const [emailNotifications, setEmailNotifications] = useState(() => profileWithPlan?.email_notifications || false);
-    const creditPlan = useAtomValue(creditPlanAtom);
-    const hasCreditPlan = useAtomValue(hasCreditPlanAtom);
     const [activeTab, setActiveTab] = useAtom(activePreferencePageTabAtom);
-    const localMode = useAtomValue(localModeEnabledAtom);
-
-    // Update local state when atom changes
-    React.useEffect(() => {
-        setConsentToShare(profileWithPlan?.consent_to_share || false);
-        setEmailNotifications(profileWithPlan?.email_notifications || false);
-    }, [profileWithPlan?.consent_to_share, profileWithPlan?.email_notifications]);
     
     const handleKeyboardShortcutChange = useCallback((event: React.ChangeEvent<HTMLSelectElement>) => {
         const nextShortcut = event.target.value.toLowerCase();
@@ -76,40 +52,6 @@ const PreferencePage: React.FC = () => {
         if (nextShortcut !== getPref('keyboardShortcut')) {
             setPref('keyboardShortcut', nextShortcut);
             logger(`Updated keyboard shortcut to ${nextShortcut.toUpperCase()}`);
-        }
-    }, []);
-
-    // --- Consent Toggle Change Handler ---
-    const handleConsentChange = useCallback(async (checked: boolean) => {
-        const action = checked ? 'enable' : 'disable';
-        try {
-            logger(`User confirmed to ${action} consent to share. New value: ${checked}`);
-            await Zotero.Beaver.account?.updatePreference('consent_to_share', checked);
-
-            setConsentToShare(checked);
-            logger('Successfully updated consent to share preference.');
-        } catch (error) {
-            logger(`Failed to update consent to share preference: ${error}`, 1);
-            Zotero.logError(error as Error);
-            // Revert the toggle on error
-            setConsentToShare(!checked);
-        }
-    }, []);
-
-    // --- Email Notifications Toggle Change Handler ---
-    const handleEmailNotificationsChange = useCallback(async (checked: boolean) => {
-        const action = checked ? 'enable' : 'disable';
-        try {
-            logger(`User confirmed to ${action} email notifications. New value: ${checked}`);
-            await Zotero.Beaver.account?.updatePreference('email_notifications', checked);
-
-            setEmailNotifications(checked);
-            logger('Successfully updated email notifications preference.');
-        } catch (error) {
-            logger(`Failed to update email notifications preference: ${error}`, 1);
-            Zotero.logError(error as Error);
-            // Revert the toggle on error
-            setEmailNotifications(!checked);
         }
     }, []);
 
@@ -161,14 +103,6 @@ const PreferencePage: React.FC = () => {
         setShowDiffPreview(newValue);
     }, [showDiffPreview, diffPreviewSupported]);
 
-    const handleConsentToggle = useCallback(() => {
-        handleConsentChange(!consentToShare);
-    }, [consentToShare, handleConsentChange]);
-
-    const handleEmailToggle = useCallback(() => {
-        handleEmailNotificationsChange(!emailNotifications);
-    }, [emailNotifications, handleEmailNotificationsChange]);
-
     const sidebarShortcutLabel = `${Zotero.isMac ? '⌘' : 'Ctrl'}+${keyboardShortcut}`;
     const windowShortcutLabel = `${Zotero.isMac ? '⌘⇧' : 'Ctrl+Shift'}+${keyboardShortcut}`;
     const quickPromptShortcutLabel = `${Zotero.isMac ? '⌘⌥' : 'Ctrl+Alt'}+${keyboardShortcut}`;
@@ -176,12 +110,11 @@ const PreferencePage: React.FC = () => {
         { id: 'general', label: 'General', icon: SettingsIcon },
         { id: 'sync', label: 'Search & Files', icon: SearchIcon },
         { id: 'permissions', label: 'Permissions', icon: LockIcon },
-        { id: 'billing', label: 'Plan & Usage', icon: DollarCircleIcon },
         { id: 'models', label: 'API Keys', icon: KeyIcon },
         { id: 'actions', label: 'Actions', icon: ZapIcon, ownsHeader: true },
         { id: 'advanced', label: 'Advanced', icon: ToolsIcon },
-    ] as PreferenceTabDefinition[]).filter((tab) => isPreferenceTabVisible(tab.id, localMode)), [localMode]);
-    const effectiveActiveTab: VisiblePreferencePageTab = resolvePreferenceTab(activeTab, localMode);
+    ] as PreferenceTabDefinition[]).filter((tab) => isPreferenceTabVisible(tab.id)), []);
+    const effectiveActiveTab: VisiblePreferencePageTab = resolvePreferenceTab(activeTab);
     const activeTabDefinition = tabs.find((tab) => tab.id === effectiveActiveTab) ?? tabs[0];
 
     // The tab list is vertical: Up/Down move between tabs (wrapping), Home/End jump to the ends.
@@ -208,25 +141,21 @@ const PreferencePage: React.FC = () => {
             ?.focus();
     }, [effectiveActiveTab, setActiveTab, tabs]);
 
-    // Keep the persisted tab in sync with what's actually shown: corrects the
-    // legacy "account" alias, and redirects away from a tab hidden in this
-    // mode (e.g. a stale "billing" request while running in local mode).
+    // Keep the persisted tab in sync with what's actually shown: redirects
+    // legacy "account" or removed "billing" aliases to General.
     React.useEffect(() => {
-        const resolved = resolvePreferenceTab(activeTab, localMode);
+        const resolved = resolvePreferenceTab(activeTab);
         if (resolved !== activeTab) {
             setActiveTab(resolved);
         }
-    }, [activeTab, localMode, setActiveTab]);
-
-    const planLabel = hasCreditPlan ? `${formatPlanName(creditPlan.plan ?? undefined)} plan` : 'No active plan';
-    const accountInitial = user?.email?.trim().charAt(0) || '?';
+    }, [activeTab, setActiveTab]);
 
     return (
         <div
             id="beaver-preferences"
             className="flex-1 min-h-0 min-w-0 display-flex flex-row"
         >
-            {/* ===== SIDEBAR: section tabs, account ===== */}
+            {/* ===== SIDEBAR: section tabs ===== */}
             <div className="beaver-prefs-sidebar display-flex flex-col flex-shrink-0 min-h-0 border-right-quinary">
                 <div
                     role="tablist"
@@ -252,68 +181,6 @@ const PreferencePage: React.FC = () => {
                             <span className="truncate">{tab.label}</span>
                         </button>
                     ))}
-                </div>
-
-                {/* Sign out sits with the navigation, below the tabs, so the
-                    account block underneath stays a single, quiet control. */}
-                {user && (
-                    <div style={{ padding: '8px 10px' }}>
-                        <button
-                            type="button"
-                            className="beaver-prefs-nav-item"
-                            onClick={logout}
-                            title="End your current session"
-                        >
-                            <Icon icon={LogoutIcon} aria-hidden="true" focusable="false" />
-                            <span className="truncate">Sign out</span>
-                        </button>
-                    </div>
-                )}
-
-                {/* Account stays visible whichever section is open; clicking it
-                    opens the Plan & Usage page. */}
-                <div className="display-flex flex-col border-top-quinary" style={{ padding: '10px 10px 10px' }}>
-                    {user ? (
-                        <button
-                            type="button"
-                            className="beaver-prefs-account"
-                            onClick={() => setActiveTab('billing')}
-                            title={`${user.email} — open Plan & Usage`}
-                            aria-label={`Account ${user.email}, ${planLabel}. Open Plan & Usage`}
-                        >
-                            <div className="beaver-prefs-avatar" aria-hidden="true">{accountInitial}</div>
-                            <div className="display-flex flex-col min-w-0" aria-hidden="true">
-                                <div className="text-base font-color-primary font-medium truncate">
-                                    {user.email}
-                                </div>
-                                <div className="text-sm font-color-secondary truncate">{planLabel}</div>
-                            </div>
-                        </button>
-                    ) : (
-                        <div className="display-flex flex-row items-center gap-2 min-w-0" style={{ padding: '6px 8px' }}>
-                            <div className="beaver-prefs-avatar" aria-hidden="true">
-                                <Icon icon={UserIcon} />
-                            </div>
-                            <div className="text-base font-color-secondary">Not signed in</div>
-                        </div>
-                    )}
-                    <div className="beaver-prefs-legal display-flex flex-row items-center gap-1">
-                        <button
-                            type="button"
-                            onClick={() => Zotero.launchURL(process.env.WEBAPP_BASE_URL + '/terms')}
-                            className="text-link-muted text-xs"
-                        >
-                            Terms of Service
-                        </button>
-                        <span className="font-color-tertiary text-xs" aria-hidden="true">·</span>
-                        <button
-                            type="button"
-                            onClick={() => Zotero.launchURL(process.env.WEBAPP_BASE_URL + '/privacy-policy')}
-                            className="text-link-muted text-xs"
-                        >
-                            Privacy Policy
-                        </button>
-                    </div>
                 </div>
             </div>
 
@@ -510,68 +377,20 @@ const PreferencePage: React.FC = () => {
                                 }
                             />
                         </SettingsGroup>
-
-                        {/* These two preferences live on the account, so they are only
-                            offered while signed in. */}
-                        {user && (
-                            <>
-                                <SectionLabel>Privacy</SectionLabel>
-                                <SettingsGroup>
-                                    <SettingsRow
-                                        title="Help Improve Beaver"
-                                        description="Share anonymized prompts to help improve Beaver"
-                                        onClick={handleConsentToggle}
-                                        tooltip="When enabled, we use your prompts, queries, and AI responses to improve Beaver's features and performance. We automatically remove personal information and never share your PDFs, documents, or other files."
-                                        control={
-                                            <input
-                                                type="checkbox"
-                                                checked={consentToShare}
-                                                onChange={handleConsentToggle}
-                                                onClick={(e) => e.stopPropagation()}
-                                                style={{ cursor: 'pointer', margin: 0 }}
-                                            />
-                                        }
-                                    />
-                                    <SettingsRow
-                                        title="Email Notifications"
-                                        description="Receive email updates about Beaver"
-                                        onClick={handleEmailToggle}
-                                        hasBorder
-                                        control={
-                                            <input
-                                                type="checkbox"
-                                                checked={emailNotifications}
-                                                onChange={handleEmailToggle}
-                                                onClick={(e) => e.stopPropagation()}
-                                                style={{ cursor: 'pointer', margin: 0 }}
-                                            />
-                                        }
-                                    />
-                                </SettingsGroup>
-                            </>
-                        )}
                     </>
                 )}
 
                 {/* ===== SEARCH & FILES TAB ===== */}
                 {effectiveActiveTab === 'sync' && (
                     <>
-                        <CloudFeaturesBanner />
                         <SectionLabel>Libraries</SectionLabel>
                         <LibraryAccessList />
-
-                        <BackgroundProcessingSection />
                     </>
                 )}
 
                 {/* ===== PERMISSIONS TAB ===== */}
                 {effectiveActiveTab === 'permissions' && (
                     <PermissionsSection />
-                )}
-
-                {/* ===== PLAN & USAGE TAB ===== */}
-                {effectiveActiveTab === 'billing' && (
-                    <BillingSection />
                 )}
 
                 {/* ===== API KEYS TAB ===== */}

@@ -1,6 +1,5 @@
 import { normalizeCollectionAttachment } from '../types/attachments/apiTypes';
-import type { ThreadActivity, ThreadRunsResponse } from "../transport/agentService";
-import { agentRunService } from '../transport/agentService';
+import type { ThreadActivity, ThreadRunsResponse } from '../types/threads';
 import type { AgentAction } from '../agents/agentActionTypes';
 import type { AgentRun, ToolCallPart, ToolReturnPart } from '../agents/types';
 import { runCitations, type Citation } from '../types/citations';
@@ -47,11 +46,16 @@ export interface LoadedThreadRuns {
  * and `onToolReturn` lets it hydrate each tool return as the runs are walked.
  */
 export async function loadThreadRuns(
-    threadId: string,
+    _threadId: string,
     options?: { onToolReturn?: ToolReturnHandler; history?: ThreadRunsResponse },
 ): Promise<LoadedThreadRuns> {
     const { runs, agent_actions, tail_run_id, activity } =
-        options?.history ?? await agentRunService.getThreadRuns(threadId, true);
+        options?.history ?? {
+            runs: [],
+            agent_actions: null,
+            tail_run_id: null,
+            activity: { state: 'idle' as const, run_id: null },
+        };
 
     // Mark any in_progress runs as canceled since they're no longer active
     const processedRuns = runs.map(source => {

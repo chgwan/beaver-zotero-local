@@ -4,7 +4,6 @@ import { LinkIcon, ArrowRightIcon, Spinner, TickIcon, AlertIcon, Icon, Informati
 import IconButton from "@beaver/agent-ui/primitives/IconButton";
 import Button from "@beaver/agent-ui/primitives/Button";
 import { useSetAtom, useAtomValue } from 'jotai';
-import { chatService, ErrorType } from '@beaver/agent-core/transport/clients/chatService';
 import { ProviderType } from '../../atoms/models';
 import { logger } from "@beaver/agent-core/platform/logger";
 import { validateSelectedModelAtom, isAppKeyModelAtom, selectedModelAtom, setApiKeyAtom } from '../../atoms/models';
@@ -51,8 +50,6 @@ const ApiKeyInput: React.FC<ApiKeyInputProps> = ({
 }) => {
     const [isVerifying, setIsVerifying] = useState(false);
     const [verificationStatus, setVerificationStatus] = useState<'idle' | 'success' | 'error'>('idle');
-    const [streamingVerificationFailed, setStreamingVerificationFailed] = useState(false);
-    const [verificationError, setVerificationError] = useState<ErrorType | null>(null);
     const [verificationMessage, setVerificationMessage] = useState<string | null>(null);
     const [currentValue, setCurrentValue] = useState(value);
     const validateSelectedModel = useSetAtom(validateSelectedModelAtom);
@@ -64,7 +61,6 @@ const ApiKeyInput: React.FC<ApiKeyInputProps> = ({
     useEffect(() => {
         setCurrentValue(value);
         setVerificationStatus('idle');
-        setVerificationError(null);
         setVerificationMessage(null);
     }, [value]);
 
@@ -85,7 +81,6 @@ const ApiKeyInput: React.FC<ApiKeyInputProps> = ({
         }
         if (verificationStatus !== 'idle') {
             setVerificationStatus('idle');
-            setVerificationError(null);
             setVerificationMessage(null);
         }
     };
@@ -107,46 +102,25 @@ const ApiKeyInput: React.FC<ApiKeyInputProps> = ({
         if (!provider) return;
         setIsVerifying(true);
         setVerificationStatus('idle');
-        setVerificationError(null);
         setVerificationMessage(null);
 
         try {
-            const result = await chatService.verifyApiKey(provider, currentValue);
-            if (result.valid) {
-                setVerificationStatus('success');
-                savePref(currentValue);
-                setApiKey({ provider, value: currentValue });
-                logger(`API Key for ${provider} verified and saved.`);
-                validateSelectedModel();
-                
-                const hasStreamingIssue = result.streaming_valid === false && 
-                                         result.streaming_error_type === 'VerificationRequiredError';
-                
-                if (hasStreamingIssue) {
-                    setStreamingVerificationFailed(true);
-                } else {
-                    setStreamingVerificationFailed(false);
-                }
-
-                // Add or update the combined API key message
-                addAPIKeyMessage({
-                    provider,
-                    providerDisplayName: getProviderDisplayName(provider),
-                    hasStreamingIssue: hasStreamingIssue,
-                    currentModelUsesAppKey: isAppKeyModel,
-                    currentModelName: selectedModel?.name
-                });
-            } else {
-                setVerificationStatus('error');
-                setVerificationError(result.error_type || 'UnexpectedError');
-                setVerificationMessage(result.message ?? null);
-                console.error(`API Key verification failed for ${provider}: ${result.error_type}`);
-            }
+            savePref(currentValue);
+            setApiKey({ provider, value: currentValue });
+            setVerificationStatus('success');
+            logger(`API Key for ${provider} saved locally.`);
+            validateSelectedModel();
+            addAPIKeyMessage({
+                provider,
+                providerDisplayName: getProviderDisplayName(provider),
+                hasStreamingIssue: false,
+                currentModelUsesAppKey: isAppKeyModel,
+                currentModelName: selectedModel?.name
+            });
         } catch (error) {
-            console.error("Error during API key verification:", error);
+            console.error("Error saving API key locally:", error);
             setVerificationStatus('error');
-            setVerificationError('UnexpectedError');
-            setVerificationMessage(null);
+            setVerificationMessage(error instanceof Error ? error.message : String(error));
         } finally {
             setIsVerifying(false);
         }
@@ -238,24 +212,6 @@ const ApiKeyInput: React.FC<ApiKeyInputProps> = ({
                 {verify && verificationStatus === 'error' && verificationMessage && (
                     <div className="text-sm font-color-error" role="alert">
                         {verificationMessage}
-                    </div>
-                )}
-                {verify && streamingVerificationFailed && (
-                    <div className="display-flex flex-row items-start gap-2 flex-1 w-full">
-                        <Icon icon={AlertIcon} className="scale-10 mt-010 font-color-secondary" />
-                        <div className="text-sm font-color-secondary">
-                            OpenAI requires verification to use this API key in Beaver. Please go to{' '}
-                            <a
-                                href="https://platform.openai.com/settings/organization/general"
-                                onClick={() => getContextWindow()?.ZoteroPane.loadURI("https://platform.openai.com/settings/organization/general")}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="font-color-link underline"
-                            >
-                                OpenAI Organization Settings
-                            </a>{' '}
-                            and click on <strong>Verify Organization</strong>.
-                        </div>
                     </div>
                 )}
             </div>

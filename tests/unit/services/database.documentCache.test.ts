@@ -85,70 +85,6 @@ describe('BeaverDB document cache methods', () => {
         await conn.closeDatabase();
     });
 
-    const candidates = () => db.getUncachedProcessingCandidates({ libraryIds: [1], hasOcrAccess: false });
-
-    it('finds previously processed missing content without a recorded clear, preserving server membership', async () => {
-        await db.ensureAttachmentProcessingState({ libraryId: 1, zoteroKey: 'ABCD1234', contentKind: 'pdf' });
-        await conn.queryAsync(`UPDATE attachment_processing_state SET extract_status = 'done',
-            ocr_status = 'na', structured_document_hash = 'indexed', upsert_status = 'done', upsert_index_version = '2'`);
-        const before = await db.getAttachmentProcessingState(1, 'ABCD1234');
-        expect(await candidates()).toEqual([{ libraryId: 1, zoteroKey: 'ABCD1234' }]);
-        await db.initDatabase('0.99.0');
-        expect(await candidates()).toHaveLength(1);
-        expect(await db.getAttachmentProcessingState(1, 'ABCD1234')).toEqual(before);
-        expect((await db.getBackgroundQueueStats(Date.now())).pending).toBe(0);
-    });
-
-    it('offers preparation after cache loss and hides it once content is cached again', async () => {
-        await db.ensureAttachmentProcessingState({ libraryId: 1, zoteroKey: 'ABCD1234', contentKind: 'pdf' });
-        await conn.queryAsync("UPDATE attachment_processing_state SET extract_status = 'done', ocr_status = 'na'");
-        const seed = async () => {
-            const { metadata } = await db.upsertDocumentCacheMetadata(makeMetadata());
-            await db.upsertDocumentCachePayload(makePayload({ metadataId: metadata.id }));
-        };
-        await seed();
-        expect(await candidates()).toEqual([]);
-        await db.deleteAllDocumentCache();
-        expect(await candidates()).toHaveLength(1);
-        expect((await db.getBackgroundQueueStats(Date.now())).pending).toBe(0);
-        await seed();
-        expect(await candidates()).toEqual([]);
-    });
-
-    it('offers a processed scan for preparation once its retained OCR preparation is incompatible', async () => {
-        const versions = { metadata: 1, payload: 1, pdf: '4' };
-        const scanCandidates = () => db.getUncachedProcessingCandidates({
-            libraryIds: [1], hasOcrAccess: true, protectedVersions: versions,
-        });
-        await db.ensureAttachmentProcessingState({ libraryId: 1, zoteroKey: 'ABCD1234', contentKind: 'pdf' });
-        await conn.queryAsync("UPDATE attachment_processing_state SET extract_status = 'done', ocr_status = 'done'");
-        const { metadata } = await db.upsertDocumentCacheMetadata(makeMetadata());
-        await db.upsertDocumentCachePayload(makePayload({ metadataId: metadata.id, extractionSource: 'ocr' }));
-        expect(await scanCandidates()).toEqual([]);
-        expect(await db.getIncompatibleProtectedDocumentKeys(1, versions)).toEqual([]);
-
-        await conn.queryAsync('UPDATE document_cache_payloads SET cache_format_version = 0');
-        expect(await scanCandidates()).toEqual([{ libraryId: 1, zoteroKey: 'ABCD1234' }]);
-        expect(await db.getIncompatibleProtectedDocumentKeys(1, versions)).toEqual(['ABCD1234']);
-        expect(await db.getIncompatibleProtectedDocumentKeys(2, versions)).toEqual([]);
-        // Without OCR access a processed scan cannot be prepared again.
-        expect(await db.getUncachedProcessingCandidates({
-            libraryIds: [1], hasOcrAccess: false, protectedVersions: versions,
-        })).toEqual([]);
-    });
-
-    it('does not treat an incompatible native payload as a retained OCR preparation', async () => {
-        const versions = { metadata: 1, payload: 1, pdf: '4' };
-        await db.ensureAttachmentProcessingState({ libraryId: 1, zoteroKey: 'ABCD1234', contentKind: 'pdf' });
-        await conn.queryAsync("UPDATE attachment_processing_state SET extract_status = 'done', ocr_status = 'na'");
-        const { metadata } = await db.upsertDocumentCacheMetadata(makeMetadata());
-        await db.upsertDocumentCachePayload(makePayload({ metadataId: metadata.id, cacheFormatVersion: 0 }));
-        expect(await db.getUncachedProcessingCandidates({
-            libraryIds: [1], hasOcrAccess: true, protectedVersions: versions,
-        })).toEqual([]);
-        expect(await db.getIncompatibleProtectedDocumentKeys(1, versions)).toEqual([]);
-    });
-
     it('upserts and reads metadata by library/key', async () => {
         await db.upsertDocumentCacheMetadata(makeMetadata());
 
@@ -220,21 +156,6 @@ describe('BeaverDB document cache methods', () => {
         await db.upsertDocumentCacheMetadata(makeMetadata({ errorCode: null }));
         const ready = await db.getDocumentCacheMetadataByKey(1, 'ABCD1234');
         expect(ready?.errorCode).toBeNull();
-    });
-
-    it.each([false, true])('migrates v1 OCR provenance with an unobserved signature=%s and keeps it after reset', async (unobserved) => {
-        const { metadata } = await db.upsertDocumentCacheMetadata(makeMetadata());
-        await db.upsertDocumentCachePayload(makePayload({ metadataId: metadata.id }));
-        await db.ensureAttachmentProcessingState({ libraryId: 1, zoteroKey: 'ABCD1234', contentKind: 'pdf' });
-        const payload = await db.getDocumentCachePayload(1, 'ABCD1234', 'structured');
-        await conn.queryAsync("UPDATE attachment_processing_state SET ocr_status = 'done', file_mtime_ms = ?, file_size_bytes = ?",
-            [unobserved ? null : payload!.sourceFileSignature.mtime_ms, unobserved ? null : payload!.sourceFileSignature.size_bytes]);
-        conn.getRawDB().exec('ALTER TABLE document_cache_payloads DROP COLUMN extraction_source');
-        await db.initDatabase('0.99.0');
-        expect((await db.getDocumentCachePayload(1, 'ABCD1234', 'structured'))?.extractionSource).toBe('ocr');
-        await db.resetLocalProcessingState();
-        await db.initDatabase('0.99.0');
-        expect((await db.getDocumentCachePayload(1, 'ABCD1234', 'structured'))?.extractionSource).toBe('ocr');
     });
 
     it('adds the OCR source md5 column to an existing cache without discarding its rows', async () => {

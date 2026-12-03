@@ -8,6 +8,7 @@ import { compareVersions } from '../../src/utils/compareVersions';
 import { getVersionUpdateMessageConfig } from '../constants/versionUpdateMessages';
 import { versionUpdatePopupMessage } from '../utils/versionUpdatePopup';
 import { deferFeatureTips } from '../utils/featureTipPrefs';
+import { claimVersionNotifications } from '../../src/utils/versionNotificationPrefs';
 
 /**
  * Hook to handle tasks that need to run after a plugin upgrade.
@@ -22,7 +23,7 @@ export const useUpgradeHandler = () => {
     // and the most recent in-panel version separately.
     // No auth guard: floating popups are used to re-engage lapsed/unauthenticated users too.
     useEffect(() => {
-        const pendingVersions = Zotero.Beaver.background?.claimVersionNotifications() ?? [];
+        const pendingVersions = claimVersionNotifications();
         if (!pendingVersions.length) {
             return;
         }

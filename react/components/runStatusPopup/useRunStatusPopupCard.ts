@@ -20,10 +20,6 @@ import { runStatusText } from '@beaver/agent-core/run-state/runStatusCopy';
 import { getRunErrorTitle, stripRunErrorTypePrefix } from '@beaver/agent-core/run-state/runErrorCopy';
 import { pendingBatchApprovalsAtom } from '@beaver/agent-core/run-state/pendingBatchApprovals';
 import { pendingTableCardsAtom } from '@beaver/agent-core/run-state/pendingTableCards';
-import {
-    pendingCreditConfirmationsAtom,
-    type PendingCreditConfirmation,
-} from '@beaver/agent-core/run-state/pendingCreditConfirmations';
 import { pendingQuestionsAtom, type PendingQuestion } from '@beaver/agent-core/run-state/pendingQuestions';
 import type { AskUserQuestionAnswer } from '@beaver/agent-core/protocol/agentProtocol';
 import type { PendingApproval } from '@beaver/agent-ui/host';
@@ -41,7 +37,6 @@ import {
     isRunReconnectingAtom,
     releaseApprovalVerdictAtom,
     sendAskUserQuestionResponseAtom,
-    sendCreditConfirmationResponseAtom,
     setRunPermissionModeAtom,
 } from '../../atoms/agentRunAtoms';
 import {
@@ -306,20 +301,6 @@ function useQuestionControls(question: PendingQuestion | null) {
     }, [questionId, toolcallId, sendResponse]);
 }
 
-/** The credit card's decision, one-shot per confirmation like the composer panel's. */
-function useCreditControls(confirmation: PendingCreditConfirmation | null) {
-    const sendResponse = useSetAtom(sendCreditConfirmationResponseAtom);
-    const isReconnecting = useAtomValue(isRunReconnectingAtom);
-    const [decidedId, setDecidedId] = useState<string | null>(null);
-    const confirmationId = confirmation?.confirmationId ?? null;
-    const onDecide = useCallback((approved: boolean) => {
-        if (!confirmationId || decidedId === confirmationId || isReconnecting) return;
-        setDecidedId(confirmationId);
-        sendResponse({ confirmationId, approved });
-    }, [confirmationId, decidedId, isReconnecting, sendResponse]);
-    return { onDecide, decideDisabled: (confirmationId !== null && decidedId === confirmationId) || isReconnecting };
-}
-
 /** The row's label and title, worded as the sidebar's artifacts list words them. */
 function describeArtifact(row: ReviewRow): { label: string; title: string | null } {
     const [first] = row.actions;
@@ -430,7 +411,6 @@ function useLiveCard(): RunStatusPopupCard | null {
     const pendingApprovals = useAtomValue(pendingApprovalsAtom);
     const batchApprovals = useAtomValue(pendingBatchApprovalsAtom);
     const tableCards = useAtomValue(pendingTableCardsAtom);
-    const creditConfirmations = useAtomValue(pendingCreditConfirmationsAtom);
     const questions = useAtomValue(pendingQuestionsAtom);
     const completion = useAtomValue(runStatusPopupCompletionAtom);
     const setCompletion = useSetAtom(runStatusPopupCompletionAtom);
@@ -446,7 +426,6 @@ function useLiveCard(): RunStatusPopupCard | null {
     const approvals = useMemo(() => [...pendingApprovals.values()], [pendingApprovals]);
     const batch = batchApprovals.values().next().value ?? null;
     const tableCard = tableCards.values().next().value ?? null;
-    const credit = creditConfirmations.values().next().value ?? null;
     const question = questions.values().next().value ?? null;
 
     const statusLine = useRunStatusLine(liveRun);
@@ -462,7 +441,6 @@ function useLiveCard(): RunStatusPopupCard | null {
     const onStop = useStopRun('RunStatusPopup');
     const singleTitle = useSingleApprovalTitle(approvals.length === 1 ? approvals[0] : null);
     const approvalControls = useApprovalControls(liveRun?.id ?? null, approvals);
-    const creditControls = useCreditControls(credit);
     const onSubmitQuestion = useQuestionControls(question);
     const onSubmitBatch = useBatchApprovalSubmit(batch?.approvalId ?? null);
     const completed = useCompletedDetails(isLive ? null : completion?.runId ?? null);
@@ -494,7 +472,6 @@ function useLiveCard(): RunStatusPopupCard | null {
             ? `approval:${approvals.map((approval) => approval.actionId).sort().join(',')}`
             : batch ? `batch:${batch.approvalId}`
                 : tableCard ? `table:${tableCard.card_id}`
-                : credit ? `credit:${credit.confirmationId}`
                     : question ? `question:${question.questionId}`
                         : `running:${liveRun.id}`
         : resolving ? `resolving:${completion.runId}`
@@ -539,19 +516,6 @@ function useLiveCard(): RunStatusPopupCard | null {
                 ...base,
                 kind: 'running',
                 statusLine: tableCard.scope === 'fill' ? 'Review the proposed fill' : 'Review the proposed table',
-            };
-        }
-        if (credit) {
-            return {
-                ...base,
-                kind: 'credit',
-                title: credit.title,
-                message: credit.message,
-                approveLabel: credit.approveLabel,
-                declineLabel: credit.declineLabel,
-                onDecide: creditControls.onDecide,
-                decideDisabled: creditControls.decideDisabled,
-                reconnectingLine,
             };
         }
         if (question) {
@@ -639,17 +603,6 @@ function usePreviewCard(preview: RunStatusPopupPreview | null): RunStatusPopupCa
                 decideDisabled: false,
             };
         }
-        case 'credit':
-            return {
-                ...base,
-                kind: 'credit',
-                title: preview.title ?? 'Continue past 50 credits?',
-                message: preview.message ?? 'This response has used 50 credits. Continuing may use up to 30 more.',
-                approveLabel: preview.approveLabel ?? 'Continue',
-                declineLabel: preview.declineLabel ?? 'Wrap up',
-                onDecide: clear,
-                decideDisabled: false,
-            };
         case 'batch':
             return {
                 ...base,

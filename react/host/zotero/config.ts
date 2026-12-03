@@ -14,9 +14,10 @@ export const zoteroConfig: ConfigHost = {
         return Zotero.Beaver?.data?.env === 'development';
     },
     docsUrl(path: string) {
-        // The webapp hosts the docs, and its base URL is substituted into the
-        // bundle at build time, so it differs per build environment.
-        return `${process.env.WEBAPP_BASE_URL}/docs/${path}`;
+        // The webapp hosts the docs when configured; in local-only builds
+        // WEBAPP_BASE_URL is empty, so return "" to trigger DocsLink's prose fallback.
+        const baseUrl = process.env.WEBAPP_BASE_URL;
+        return baseUrl ? `${baseUrl}/docs/${path}` : '';
     },
     isImeCompositionOrderFixEnabled() {
         // Kill-switch pref: anything but an explicit `false` (including an

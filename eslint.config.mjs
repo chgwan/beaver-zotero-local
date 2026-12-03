@@ -371,8 +371,9 @@ export default tseslint.config(
             "addon/content/lib/sentencex/sentencex_wasm.d.ts",
             // Generated webpack output (entry + chunks), present only after a build.
             "addon/content/*reactBundle.js",
-            // Nested worktree checkouts (local dev only).
+            // Nested worktree checkouts and SDD worktrees/snapshots (local dev only).
             ".claude/",
+            ".superpowers/",
         ],
     },
     {

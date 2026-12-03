@@ -284,7 +284,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-    await rm(storageDir, { recursive: true, force: true });
+    await rm(storageDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 });
 
 /** Refuses a spec with a row from an excluded library, as the provider's guard does. */

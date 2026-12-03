@@ -341,8 +341,8 @@ beforeEach(async () => {
 
 afterEach(async () => {
     // A debounced render still pending would write into the deleted directory.
-    await rm(storageDir, { recursive: true, force: true });
-    await rm(profileDir, { recursive: true, force: true });
+    await rm(storageDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    await rm(profileDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     await conn.closeDatabase();
 });
 

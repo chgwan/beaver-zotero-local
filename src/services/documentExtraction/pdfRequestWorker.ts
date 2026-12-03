@@ -29,7 +29,8 @@ import {
     type PDFWorkerSlotName,
     type WorkerClientRunner,
 } from '../../beaver-extract';
-import type { InteractiveWorkerRoute, OverflowSkipReason } from '../backgroundQueue/interactiveOverflow';
+
+export type OverflowSkipReason = 'lane_busy' | 'bg_not_warm' | 'disabled';
 
 export interface PdfRequestWorkerOptions {
     interactive: boolean;
@@ -42,7 +43,6 @@ export interface PdfRequestWorkerOptions {
 
 export class PdfRequestWorker implements WorkerClientRunner {
     private client: MuPDFWorkerClient | null = null;
-    private route: InteractiveWorkerRoute | null = null;
     private pendingClient: Promise<MuPDFWorkerClient> | null = null;
     private resolvedSlot: PDFWorkerSlotName | null = null;
     private skip: OverflowSkipReason | null = null;
@@ -98,35 +98,19 @@ export class PdfRequestWorker implements WorkerClientRunner {
         this.releaseIfDone();
     }
 
-    private resolve(signal: AbortSignal | undefined): Promise<MuPDFWorkerClient> {
-        this.pendingClient ??= this.acquire(signal).finally(() => {
+    private resolve(_signal: AbortSignal | undefined): Promise<MuPDFWorkerClient> {
+        this.pendingClient ??= this.acquire().finally(() => {
             this.pendingClient = null;
         });
         return this.pendingClient;
     }
 
-    private async acquire(signal: AbortSignal | undefined): Promise<MuPDFWorkerClient> {
-        const router = this.opts.interactive && this.opts.workerName === 'hot'
-            ? Zotero.Beaver?.backgroundExtractor?.interactiveOverflow
-            : undefined;
-        let route: InteractiveWorkerRoute | null = null;
-        if (router) {
-            const startedAt = Date.now();
-            route = await router.acquire({ signal, affinityKey: this.opts.affinityKey });
-            this.waitedMs += Date.now() - startedAt;
-        }
-        const slot = route?.slot ?? this.opts.workerName;
-        let client: MuPDFWorkerClient;
-        try {
-            client = getMuPDFWorkerClient(slot);
-        } catch (error) {
-            route?.release();
-            throw error;
-        }
-        this.route = route;
+    private async acquire(): Promise<MuPDFWorkerClient> {
+        const slot = this.opts.workerName;
+        const client = getMuPDFWorkerClient(slot);
         this.client = client;
         this.resolvedSlot = slot;
-        this.skip = route?.overflowSkip ?? null;
+        this.skip = null;
         return client;
     }
 
@@ -136,8 +120,6 @@ export class PdfRequestWorker implements WorkerClientRunner {
     }
 
     private dropRoute(): void {
-        this.route?.release();
-        this.route = null;
         this.client = null;
     }
 }

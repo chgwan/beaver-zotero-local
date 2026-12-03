@@ -1,21 +1,15 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { newThreadAtom, ThreadData } from '../../atoms/threads';
-import { userAtom } from '../../atoms/auth';
-import { localModeEnabledAtom } from '../../atoms/localMode';
-import { creditPlanAtom, hasCreditPlanAtom } from '../../atoms/profile';
 import { useSurfaceWindow } from '../../runtime/SurfaceWindowContext';
 import { useThreadHistory } from '../../hooks/useThreadHistory';
 import { useThreadHistoryScroll } from '../../hooks/useThreadHistoryScroll';
-import { useAccountMenuItems } from '../ui/buttons/UserAccountMenuButton';
-import { formatPlanName } from '../preferences/BillingSection';
 import { highlightMatch } from '../../utils/highlightMatch';
 import ChatLoadFailure from '../ChatLoadFailure';
 import AwaitingInputDot from '../AwaitingInputDot';
 import { awaitingInputLabel } from '../../../src/services/threads/awaitingInput';
 import { Icon, MoreHorizontalIcon, PlusSignIcon, SearchIcon, UserIcon, CancelIcon, DeleteIcon, EditIcon, PinIcon, PinOffIcon } from '../icons/icons';
 import Spinner from '@beaver/agent-ui/icons/Spinner';
-import MenuButton from '@beaver/agent-ui/primitives/MenuButton';
 import Tooltip from '@beaver/agent-ui/primitives/Tooltip';
 import ContextMenu, { MenuItem, MenuPosition } from '@beaver/agent-ui/primitives/ContextMenu';
 
@@ -389,43 +383,12 @@ const WindowNav: React.FC<WindowNavProps> = ({ collapsed }) => {
  * menu as the header's account button.
  */
 const WindowAccountFooter: React.FC = () => {
-    const user = useAtomValue(userAtom);
-    const localMode = useAtomValue(localModeEnabledAtom);
-    const creditPlan = useAtomValue(creditPlanAtom);
-    const hasCreditPlan = useAtomValue(hasCreditPlanAtom);
-    const menuItems = useAccountMenuItems();
-
-    const planLabel = hasCreditPlan ? `${formatPlanName(creditPlan.plan ?? undefined)} plan` : 'No active plan';
-    const initial = user?.email?.trim().charAt(0) || '?';
-
     return (
         <div className="beaver-window-nav-footer">
-            {user ? (
-                <MenuButton
-                    menuItems={menuItems}
-                    variant="ghost"
-                    className="beaver-window-nav-button beaver-window-nav-account"
-                    ariaLabel={`Account ${user.email}, ${planLabel}. Open account menu`}
-                    // The footer sits at the window's bottom edge, so the menu
-                    // always flips upward; anchor it above the button instead of
-                    // over it.
-                    positionAdjustment={{ y: -58 }}
-                    customContent={(
-                        <span className="beaver-window-nav-account-content" aria-hidden="true">
-                            <span className="beaver-window-nav-avatar">{initial}</span>
-                            <span className="display-flex flex-col min-w-0 flex-1">
-                                <span className="beaver-window-nav-account-email truncate">{user.email}</span>
-                                <span className="beaver-window-nav-account-plan truncate">{planLabel}</span>
-                            </span>
-                        </span>
-                    )}
-                />
-            ) : (
-                <div className="beaver-window-nav-account-content" style={{ padding: '6px 8px' }}>
-                    <span className="beaver-window-nav-avatar"><Icon icon={UserIcon} /></span>
-                    <span className="beaver-window-nav-account-plan">{localMode ? 'Local mode' : 'Not signed in'}</span>
-                </div>
-            )}
+            <div className="beaver-window-nav-account-content" style={{ padding: '6px 8px' }}>
+                <span className="beaver-window-nav-avatar"><Icon icon={UserIcon} /></span>
+                <span className="beaver-window-nav-account-plan">Local mode</span>
+            </div>
         </div>
     );
 };

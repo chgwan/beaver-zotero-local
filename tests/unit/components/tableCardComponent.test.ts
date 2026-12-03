@@ -1160,16 +1160,15 @@ describe('TableCard', () => {
             expect(bands()).toEqual([]);
         });
 
-        it('warns when the balance does not reach, with a way to add credits', async () => {
+        it('warns when the balance does not reach', async () => {
             render({ ...costedFixture('create-items'), cost: { rows: 46, documents: 46, title_abstract: 0, no_input: 0, credits: 9.2 } });
             await click('Next');
             // A short balance is a status; only one that cannot fill anything is an alert.
             const warning = container.querySelector('.table-card-footer-band-error[role="status"]');
             // This backend takes no limit: the fill can only stop partway.
             expect(warning?.textContent).toContain('This fill needs 9.2 credits and you have 6. It stops when your credits run out.');
+            expect(container.querySelector('.table-card-warning-action')).toBeNull();
             expect(container.querySelector('.table-card-run-option')?.textContent).toBe('Fill the table now');
-            await click('Add credits');
-            expect(mocks.openPreferencesWindow).toHaveBeenCalledWith('billing');
             // Creating without the fill costs nothing, so the warning goes.
             await clickElement(runOption());
             expect(container.querySelector('.table-card-footer-band')).toBeNull();
@@ -1179,8 +1178,8 @@ describe('TableCard', () => {
             const request = costedFixture('create-trial');
             render({ ...request, cost: { rows: 46, documents: 46, title_abstract: 0, no_input: 0, credits: 9.2 } });
             await click('Next');
-            // One band, red, with the way to credits; no fill action in it.
-            expect(bands()).toEqual(['Your 6 credits cover the first 30 of 46 items. The rest can be filled once you add credits.Add credits']);
+            // One band, red, without a billing tab action.
+            expect(bands()).toEqual(['Your 6 credits cover the first 30 of 46 items. The rest can be filled once you add credits.']);
             expect(container.querySelector('.table-card-run-option')?.textContent).toBe('Fill the first 30 items now');
             expect(receipt()).toBe('30 of 46 items · up to 6 credits');
             // Thirty rows: the five-row trial still fits.
@@ -1229,7 +1228,7 @@ describe('TableCard', () => {
                 render(costedFixture('create-trial'));
                 await click('Next');
                 const warning = container.querySelector('.table-card-footer-band-error')!;
-                expect(warning.textContent).toBe('Filling uses Beaver credits: 0.2 per item. You have 0 credits.Get credits');
+                expect(warning.textContent).toBe('Filling uses Beaver credits: 0.2 per item. You have 0 credits.');
                 expect(controls()).toEqual(['Cancel', 'Back', 'Create table']);
                 await click('Create table');
                 expect(sent[0].choice).toBe('create_and_run');
@@ -1461,10 +1460,8 @@ describe('TableCard', () => {
             expect(bands[0].className).toContain('table-card-footer-band-error');
             // This backend takes no limit: the fill can only stop partway.
             expect(bands[0].textContent).toContain('This fill needs 6.1 credits and you have 6. It stops when your credits run out.');
-            expect(bands[0].textContent).toContain('Add credits');
+            expect(container.querySelector('.table-card-warning-action')).toBeNull();
             expect(controls()).toEqual(['Cancel', 'Fill table']);
-            await click('Add credits');
-            expect(mocks.openPreferencesWindow).toHaveBeenCalledWith('billing');
             // Nothing on it is editable.
             expect(container.querySelector('input, textarea')).toBeNull();
             await click('Open table');

@@ -8,7 +8,6 @@ const {
     getSearchableLibraryIdsMock,
     resolveProviderMock,
     buildToolCatalogMock,
-    cloudService,
     openAlexMock,
     semanticScholarMock,
     scholarlyToolMock,
@@ -17,7 +16,6 @@ const {
     getSearchableLibraryIdsMock: vi.fn(() => [1, 2]),
     resolveProviderMock: vi.fn(() => ({ provider: true })),
     buildToolCatalogMock: vi.fn((options: unknown) => ({ catalog: options })),
-    cloudService: { connect: vi.fn(), close: vi.fn(), cancel: vi.fn(), isConnected: vi.fn() },
     openAlexMock: vi.fn((options: unknown) => ({ openAlex: options })),
     semanticScholarMock: vi.fn((options: unknown) => ({ semanticScholar: options })),
     scholarlyToolMock: vi.fn((options: unknown) => ({ scholarlyTool: options })),
@@ -37,7 +35,6 @@ vi.mock('../../../src/services/agentDataProvider/handleReadAttachmentRequest', (
 vi.mock('../../../src/services/agentDataProvider/utils', () => ({
     getSearchableLibraryIds: getSearchableLibraryIdsMock,
 }));
-vi.mock('@beaver/agent-core/transport/agentService', () => ({ agentService: cloudService }));
 vi.mock('@beaver/agent-core/platform/logger', () => ({ logger: vi.fn() }));
 vi.mock('../../../react/atoms/localAgentConfig', async () => {
     const { atom } = await vi.importActual<typeof import('jotai')>('jotai');
@@ -547,15 +544,12 @@ describe('LocalAgentService.cancel / close', () => {
 });
 
 describe('activeAgentService', () => {
-    it('is the local service in local mode', () => {
+    it('always returns the local agent service', () => {
         (globalThis as any).Zotero.Beaver = { localMode: true };
         expect(activeAgentService()).toBe(localAgentService);
-    });
-
-    it('is the cloud service otherwise', () => {
         (globalThis as any).Zotero.Beaver = { localMode: false };
-        expect(activeAgentService()).toBe(cloudService);
+        expect(activeAgentService()).toBe(localAgentService);
         (globalThis as any).Zotero.Beaver = undefined;
-        expect(activeAgentService()).toBe(cloudService);
+        expect(activeAgentService()).toBe(localAgentService);
     });
 });

@@ -1,12 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-// The loader's only dependency is the runs REST call; stubbing it keeps the
-// supabase-backed transport out of the import graph.
-const getThreadRunsMock = vi.fn();
-vi.mock('@beaver/agent-core/transport/agentService', () => ({
-    agentRunService: { getThreadRuns: (...args: unknown[]) => getThreadRunsMock(...args) },
-}));
-
 import type { AgentRun, ModelMessage } from '@beaver/agent-core/agents/types';
 import { loadThreadRuns } from '@beaver/agent-core/run-state/loadThreadRuns';
 
@@ -54,26 +47,26 @@ function toolReturnMessage(returns: { id: string; content?: any; name?: string }
 describe('loadThreadRuns', () => {
     beforeEach(() => {
         vi.clearAllMocks();
-        getThreadRunsMock.mockResolvedValue({ runs: [], agent_actions: null });
     });
 
-    it('requests the thread runs with their agent actions and passes them back untouched', async () => {
-        const actions = [{ id: 'action-1' }];
-        getThreadRunsMock.mockResolvedValue({ runs: [makeRun('run-1')], agent_actions: actions });
+    it('passes supplied agent actions back untouched', async () => {
+        const actions = [{ id: 'action-1' }] as any;
+        const result = await loadThreadRuns('thread-1', {
+            history: { runs: [makeRun('run-1')], agent_actions: actions },
+        });
 
-        const result = await loadThreadRuns('thread-1');
-
-        expect(getThreadRunsMock).toHaveBeenCalledWith('thread-1', true);
         expect(result.agentActions).toBe(actions);
     });
 
-    it('normalizes missing admission metadata to an unknown state', async () => {
-        const result = await loadThreadRuns('thread-1');
+    it('normalizes missing admission metadata on supplied history to an unknown state', async () => {
+        const result = await loadThreadRuns('thread-1', {
+            history: { runs: [], agent_actions: null },
+        });
         expect(result.tailRunId).toBeNull();
         expect(result.activity).toEqual({ state: 'unknown', run_id: null });
     });
 
-    it('hydrates a supplied settlement snapshot without fetching it again', async () => {
+    it('hydrates a supplied settlement snapshot directly', async () => {
         const onToolReturn = vi.fn();
         const history = {
             runs: [makeRun('run-1', { model_messages: [
@@ -85,40 +78,38 @@ describe('loadThreadRuns', () => {
             activity: { state: 'idle' as const, run_id: null },
         };
         const result = await loadThreadRuns('thread-1', { history, onToolReturn });
-        expect(getThreadRunsMock).not.toHaveBeenCalled();
         expect(result.tailRunId).toBe('run-1');
         expect(onToolReturn).toHaveBeenCalledWith(expect.objectContaining({ tool_call_id: 'call' }), { query: 'rain' });
     });
 
     it('marks a stale in_progress run canceled and stamps a completion time', async () => {
-        getThreadRunsMock.mockResolvedValue({
-            runs: [
-                makeRun('run-1', { status: 'in_progress', completed_at: undefined }),
-                makeRun('run-2', { status: 'in_progress', completed_at: '2024-02-02T00:00:00Z' }),
-                makeRun('run-3', { status: 'error' }),
-            ],
-            agent_actions: null,
+        const { runs } = await loadThreadRuns('thread-1', {
+            history: {
+                runs: [
+                    makeRun('run-1', { status: 'in_progress', completed_at: undefined }),
+                    makeRun('run-2', { status: 'in_progress', completed_at: '2024-02-02T00:00:00Z' }),
+                    makeRun('run-3', { status: 'error' }),
+                ],
+                agent_actions: null,
+            },
         });
-
-        const { runs } = await loadThreadRuns('thread-1');
 
         expect(runs.map(run => run.status)).toEqual(['canceled', 'canceled', 'error']);
         expect(runs[0].completed_at).toBeTruthy();
-        // An in_progress run that already carries a completion time keeps it
         expect(runs[1].completed_at).toBe('2024-02-02T00:00:00Z');
     });
 
     it('collects every run\'s citations in order, each stamped with its run id', async () => {
-        getThreadRunsMock.mockResolvedValue({
-            runs: [
-                makeRun('run-1', { metadata: { citations: [{ citation_id: 'c1' }, { citation_id: 'c2' }] } as any }),
-                makeRun('run-2', { metadata: undefined }),
-                makeRun('run-3', { metadata: { citations: [{ citation_id: 'c3' }] } as any }),
-            ],
-            agent_actions: null,
+        const { citations } = await loadThreadRuns('thread-1', {
+            history: {
+                runs: [
+                    makeRun('run-1', { metadata: { citations: [{ citation_id: 'c1' }, { citation_id: 'c2' }] } as any }),
+                    makeRun('run-2', { metadata: undefined }),
+                    makeRun('run-3', { metadata: { citations: [{ citation_id: 'c3' }] } as any }),
+                ],
+                agent_actions: null,
+            },
         });
-
-        const { citations } = await loadThreadRuns('thread-1');
 
         expect(citations).toEqual([
             { citation_id: 'c1', run_id: 'run-1' },
@@ -128,28 +119,25 @@ describe('loadThreadRuns', () => {
     });
 
     it('invokes the handler once per tool-return part, in run and message order', async () => {
-        getThreadRunsMock.mockResolvedValue({
-            runs: [
-                makeRun('run-1', {
-                    model_messages: [
-                        toolCallMessage([{ id: 'call-1', args: null }]),
-                        toolReturnMessage([{ id: 'call-1' }]),
-                        // A retry-prompt part shares the shape of a tool return
-                        // but must not be visited.
-                        { kind: 'request', parts: [{ part_kind: 'retry-prompt', tool_name: 'x', content: 'retry', tool_call_id: 'call-1' }] } as ModelMessage,
-                    ],
-                }),
-                makeRun('run-2', {
-                    model_messages: [
-                        toolReturnMessage([{ id: 'call-2' }, { id: 'call-3' }]),
-                    ],
-                }),
-            ],
-            agent_actions: null,
-        });
-
         const seen: string[] = [];
         await loadThreadRuns('thread-1', {
+            history: {
+                runs: [
+                    makeRun('run-1', {
+                        model_messages: [
+                            toolCallMessage([{ id: 'call-1', args: null }]),
+                            toolReturnMessage([{ id: 'call-1' }]),
+                            { kind: 'request', parts: [{ part_kind: 'retry-prompt', tool_name: 'x', content: 'retry', tool_call_id: 'call-1' }] } as ModelMessage,
+                        ],
+                    }),
+                    makeRun('run-2', {
+                        model_messages: [
+                            toolReturnMessage([{ id: 'call-2' }, { id: 'call-3' }]),
+                        ],
+                    }),
+                ],
+                agent_actions: null,
+            },
             onToolReturn: (part) => {
                 seen.push(part.tool_call_id);
             },
@@ -159,26 +147,23 @@ describe('loadThreadRuns', () => {
     });
 
     it('hands each tool return the args of its originating tool call', async () => {
-        getThreadRunsMock.mockResolvedValue({
-            runs: [
-                makeRun('run-1', {
-                    model_messages: [
-                        toolCallMessage([
-                            { id: 'call-1', args: { query: 'first' } },
-                            { id: 'call-2', args: '{"raw":"string args"}' },
-                        ]),
-                        toolReturnMessage([{ id: 'call-1' }, { id: 'call-2' }]),
-                    ],
-                }),
-                // A return whose call lives in an earlier run still resolves:
-                // the args map spans the whole thread.
-                makeRun('run-2', { model_messages: [toolReturnMessage([{ id: 'call-1' }, { id: 'orphan' }])] }),
-            ],
-            agent_actions: null,
-        });
-
         const seen: [string, unknown][] = [];
         await loadThreadRuns('thread-1', {
+            history: {
+                runs: [
+                    makeRun('run-1', {
+                        model_messages: [
+                            toolCallMessage([
+                                { id: 'call-1', args: { query: 'first' } },
+                                { id: 'call-2', args: '{"raw":"string args"}' },
+                            ]),
+                            toolReturnMessage([{ id: 'call-1' }, { id: 'call-2' }]),
+                        ],
+                    }),
+                    makeRun('run-2', { model_messages: [toolReturnMessage([{ id: 'call-1' }, { id: 'orphan' }])] }),
+                ],
+                agent_actions: null,
+            },
             onToolReturn: (part, toolCallArgs) => {
                 seen.push([part.tool_call_id, toolCallArgs]);
             },
@@ -193,13 +178,12 @@ describe('loadThreadRuns', () => {
     });
 
     it('awaits each handler before visiting the next part', async () => {
-        getThreadRunsMock.mockResolvedValue({
-            runs: [makeRun('run-1', { model_messages: [toolReturnMessage([{ id: 'a' }, { id: 'b' }])] })],
-            agent_actions: null,
-        });
-
         const events: string[] = [];
         await loadThreadRuns('thread-1', {
+            history: {
+                runs: [makeRun('run-1', { model_messages: [toolReturnMessage([{ id: 'a' }, { id: 'b' }])] })],
+                agent_actions: null,
+            },
             onToolReturn: async (part) => {
                 events.push(`start:${part.tool_call_id}`);
                 await Promise.resolve();
@@ -215,10 +199,10 @@ describe('loadThreadRuns', () => {
         const upgraded = makeRun('run-2', {
             model_messages: [toolCallMessage([{ id: 'b', args: {} }]), toolReturnMessage([{ id: 'b' }, { id: 'c' }])],
         });
-        getThreadRunsMock.mockResolvedValue({ runs: [untouched, upgraded], agent_actions: null });
         const original = upgraded.model_messages[1];
 
         const result = await loadThreadRuns('thread-1', {
+            history: { runs: [untouched, upgraded], agent_actions: null },
             onToolReturn: (part) => part.tool_call_id === 'b' ? { ...part, content: 'upgraded' } : undefined,
         });
 
@@ -227,7 +211,6 @@ describe('loadThreadRuns', () => {
         expect(call).toBe(upgraded.model_messages[0]);
         expect(returns.parts.map(part => (part as { content: unknown }).content)).toEqual(['upgraded', 'ok']);
         expect(returns.parts[1]).toBe(original.parts[1]);
-        // The loaded history is left as the server sent it.
         expect((original.parts[0] as { content: unknown }).content).toBe('ok');
         expect(upgraded.model_messages[1]).toBe(original);
     });
@@ -244,25 +227,26 @@ describe('loadThreadRuns', () => {
     });
 });
 
-it.each(["active", "expired", "idle"])(
-    "preserves the server tail and %s activity independently of rendered runs",
+it.each(['active', 'expired', 'idle'] as const)(
+    'preserves the tail and %s activity independently of rendered runs',
     async (state) => {
-        getThreadRunsMock.mockResolvedValue({
-            runs: [],
-            agent_actions: null,
-            tail_run_id: "hidden-tail",
-            activity: { state, run_id: state === "idle" ? null : "reserved" },
+        const loaded = await loadThreadRuns('thread', {
+            history: {
+                runs: [],
+                agent_actions: null,
+                tail_run_id: 'hidden-tail',
+                activity: { state, run_id: state === 'idle' ? null : 'reserved' },
+            },
         });
-        const loaded = await loadThreadRuns("thread");
-        expect(loaded.tailRunId).toBe("hidden-tail");
+        expect(loaded.tailRunId).toBe('hidden-tail');
         expect(loaded.activity).toEqual({
             state,
-            run_id: state === "idle" ? null : "reserved",
+            run_id: state === 'idle' ? null : 'reserved',
         });
     },
 );
 
-it('hydrates collection attachments at the history boundary without mutating the transport data', async () => {
+it('hydrates collection attachments at the history boundary without mutating the source data', async () => {
     const attachment = { type: 'collection', collection_id: 'g12345-SAMEKEY1', name: 'Inbox' };
     const source = makeRun('run-1', { user_prompt: { content: '', attachments: [attachment] } as any });
     const { runs } = await loadThreadRuns('thread-1', { history: { runs: [source], agent_actions: null } as any });

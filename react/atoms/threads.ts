@@ -15,8 +15,9 @@ import { runSessionStore } from '../runtime/runSessionStore';
 import { maybeShowCitationTipAtom } from "./citationTip";
 import { preloadPageLabelsForCitations } from "../utils/pageLabels";
 import { isLocalMode } from "./localMode";
+import { searchableLibraryIdsAtom } from "./profile";
 import { getSessionPort } from "../../src/services/agentRuns/runSession";
-import { threadService, ZoteroInstanceRef } from "@beaver/agent-core/transport/threadService";
+import type { ZoteroInstanceRef, ThreadRunsResponse } from "@beaver/agent-core/types/threads";
 import { getPref } from "../../src/utils/prefs";
 import { loadFullItemDataWithAllTypes, currentZoteroInstanceRef } from "../../src/utils/zoteroUtils";
 import { isThreadInstanceMismatch } from "../../src/services/threads/threadMatches";
@@ -33,7 +34,7 @@ import { loadThreadRuns } from "@beaver/agent-core/run-state/loadThreadRuns";
 import { abandonActiveRunLocallyAtom, isWSChatPendingAtom, isWSConnectedAtom, isWSReadyAtom } from "./agentRunAtoms";
 import { clearParkedAnswersAtom, syncParkedCardsAtom } from "../../src/services/agentRuns/parkedRuns";
 import { confirmLeaveJobWaitAtom, fillLeaveStops, leaveJobWait } from "./jobLeave";
-import { AgentRun, isRunActive } from "@beaver/agent-core/agents/types";
+import { AgentRun, BeaverAgentPrompt, ModelMessage, ModelRequest, ModelResponse, ToolCallPart, isRunActive } from "@beaver/agent-core/agents/types";
 import { 
     threadAgentActionsAtom,
     withUnrecordedResults,
@@ -47,7 +48,6 @@ import {
     resetAgentActionSelectorCaches,
 } from "../agents/agentActions";
 import { clearAllPendingQuestionsAtom } from "@beaver/agent-core/run-state/pendingQuestions";
-import { clearAllPendingCreditConfirmationsAtom } from "@beaver/agent-core/run-state/pendingCreditConfirmations";
 import { clearAllPendingBatchApprovalsAtom } from "@beaver/agent-core/run-state/pendingBatchApprovals";
 import { clearAllPendingTableCardsAtom } from "@beaver/agent-core/run-state/pendingTableCards";
 import { processToolReturnResults } from "../agents/toolResultProcessing";
@@ -55,8 +55,11 @@ import { upgradeToolReturn } from "../compat/legacyToolResults";
 import { loadItemDataForAgentActions } from "../utils/agentActionUtils";
 import { BeaverTemporaryAnnotations } from "../utils/annotationUtils";
 import { enrichMessageAttachmentStub } from "../types/attachments/converters";
-import { zoteroReferenceKey } from "@beaver/agent-core/types/attachments/apiTypes";
-import { resolveItemReference } from "../../src/utils/libraryIdentity";
+import { zoteroReferenceKey, type MessageAttachment } from "@beaver/agent-core/types/attachments/apiTypes";
+import { resolveItemReference, resolveLibraryName, resolveLibraryRef } from "../../src/utils/libraryIdentity";
+import { EXTERNAL_FILE_LIBRARY_SENTINEL, parseItemReference } from "@beaver/agent-core/identity/libraryRef";
+import { getRequestedRef, getResolvedRef } from "@beaver/agent-core/citations/citationGrammar";
+import { isToolCallArgsExcluded, scrubToolCallArgs, scrubToolReturnPart } from "@beaver/agent-local/run/runHistory";
 import { createdItemRef, itemActionExternalId } from "@beaver/agent-core/agents/agentActionTypes";
 import type { ZoteroItemReference } from "@beaver/agent-core/types/zotero";
 
@@ -374,7 +377,6 @@ export const newThreadAtom = atom(
             set(threadAgentActionsAtom, []);
             chat.set(clearAllPendingApprovalsAtom);
             chat.set(clearAllPendingQuestionsAtom);
-            chat.set(clearAllPendingCreditConfirmationsAtom);
             chat.set(clearAllPendingBatchApprovalsAtom);
             chat.set(clearAllPendingTableCardsAtom);
             chat.set(clearParkedAnswersAtom);
@@ -420,6 +422,331 @@ export const newThreadAtom = atom(
     },
 );
 
+const EMPTY_LOCAL_THREAD_HISTORY: ThreadRunsResponse = {
+    runs: [],
+    agent_actions: null,
+    tail_run_id: null,
+    activity: { state: 'idle', run_id: null },
+};
+
+function resolveLibraryForScrub(ref: { library_id?: number | null; library_ref?: string | null }): number | null {
+    if (ref.library_id === EXTERNAL_FILE_LIBRARY_SENTINEL) return EXTERNAL_FILE_LIBRARY_SENTINEL;
+    return resolveLibraryRef(ref);
+}
+
+function isLibraryIdAllowed(libraryId: number | null | undefined, allowedIds: ReadonlySet<number>): boolean {
+    if (libraryId === EXTERNAL_FILE_LIBRARY_SENTINEL) return true;
+    if (typeof libraryId !== 'number' || !Number.isInteger(libraryId) || libraryId <= 0) return false;
+    return allowedIds.has(libraryId);
+}
+
+function isObjectIdAllowed(rawId: unknown, allowedIds: ReadonlySet<number>): boolean {
+    if (typeof rawId !== 'string') return true;
+    const trimmed = rawId.trim();
+    if (!trimmed || /^ext-/i.test(trimmed)) return true;
+    const parsed = parseItemReference(trimmed);
+    if (!parsed) return true;
+    const libraryId = resolveLibraryForScrub({
+        library_id: parsed.library_id ?? null,
+        library_ref: parsed.library_ref ?? null,
+    });
+    return isLibraryIdAllowed(libraryId, allowedIds);
+}
+
+function isAttachmentAllowed(attachment: MessageAttachment, allowedIds: ReadonlySet<number>): boolean {
+    if (attachment.type === 'external_file') return true;
+    if (attachment.type === 'table') {
+        return isObjectIdAllowed(attachment.reference?.key, allowedIds);
+    }
+    const ref = attachment as { library_id?: number | null; library_ref?: string | null };
+    return isLibraryIdAllowed(resolveLibraryForScrub(ref), allowedIds);
+}
+
+function isCitationAllowed(citation: unknown, allowedIds: ReadonlySet<number>): boolean {
+    if (!citation || typeof citation !== 'object') return false;
+    const rec = citation as Record<string, unknown>;
+    const refs = [
+        getResolvedRef(rec as Parameters<typeof getResolvedRef>[0]),
+        getRequestedRef(rec as Parameters<typeof getRequestedRef>[0]),
+        rec.parent_ref,
+    ];
+    for (const ref of refs) {
+        if (!ref || typeof ref !== 'object' || !('kind' in ref)) continue;
+        if (ref.kind === 'zotero') {
+            const zRef = ref as { library_id?: number | null; library_ref?: string | null };
+            if (!isLibraryIdAllowed(resolveLibraryForScrub(zRef), allowedIds)) return false;
+        }
+    }
+    if ('library_id' in rec || 'library_ref' in rec) {
+        const rawLibId = typeof rec.library_id === 'number' ? rec.library_id : null;
+        const rawLibRef = typeof rec.library_ref === 'string' ? rec.library_ref : null;
+        if (rawLibId !== null || rawLibRef) {
+            if (!isLibraryIdAllowed(resolveLibraryForScrub({ library_id: rawLibId, library_ref: rawLibRef }), allowedIds)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+function isActionPayloadLibraryAllowed(payload: unknown, allowedIds: ReadonlySet<number>): boolean {
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return true;
+    const rec = payload as Record<string, unknown>;
+    if ('library_id' in rec || 'library_ref' in rec) {
+        const rawLibId = typeof rec.library_id === 'number' ? rec.library_id : null;
+        const rawLibRef = typeof rec.library_ref === 'string' ? rec.library_ref : null;
+        if (rawLibId !== null || rawLibRef) {
+            if (!isLibraryIdAllowed(resolveLibraryForScrub({ library_id: rawLibId, library_ref: rawLibRef }), allowedIds)) {
+                return false;
+            }
+        }
+    }
+    if ('target_library_id' in rec || 'target_library_ref' in rec) {
+        const rawLibId = typeof rec.target_library_id === 'number' ? rec.target_library_id : null;
+        const rawLibRef = typeof rec.target_library_ref === 'string' ? rec.target_library_ref : null;
+        if (rawLibId !== null || rawLibRef) {
+            if (!isLibraryIdAllowed(resolveLibraryForScrub({ library_id: rawLibId, library_ref: rawLibRef }), allowedIds)) {
+                return false;
+            }
+        }
+    }
+    for (const key of ['item_id', 'attachment_id', 'note_id', 'collection_id', 'annotation_id', 'parent_item_id'] as const) {
+        if (!isObjectIdAllowed(rec[key], allowedIds)) return false;
+    }
+    return true;
+}
+
+function isAgentActionAllowed(action: AgentAction, allowedIds: ReadonlySet<number>): boolean {
+    const created = createdItemRef(action);
+    if (created && !isLibraryIdAllowed(resolveLibraryForScrub(created), allowedIds)) {
+        return false;
+    }
+    if (!isActionPayloadLibraryAllowed(action.proposed_data, allowedIds)) return false;
+    if (!isActionPayloadLibraryAllowed(action.result_data, allowedIds)) return false;
+    return true;
+}
+
+function isRefAllowed(
+    ref: { library_id?: number | null; library_ref?: string | null } | undefined,
+    allowedIds: ReadonlySet<number>
+): boolean {
+    if (!ref) return true;
+    return isLibraryIdAllowed(resolveLibraryForScrub(ref), allowedIds);
+}
+
+function scrubPromptForLibraries(prompt: BeaverAgentPrompt, allowedIds: ReadonlySet<number>): BeaverAgentPrompt {
+    const next: BeaverAgentPrompt = { ...prompt };
+    if (Array.isArray(prompt.attachments)) {
+        next.attachments = prompt.attachments.filter((att) => isAttachmentAllowed(att, allowedIds));
+    }
+    if (prompt.filters) {
+        next.filters = {
+            ...prompt.filters,
+            libraries: prompt.filters.libraries
+                ? prompt.filters.libraries.filter((lib) => isRefAllowed(lib, allowedIds))
+                : null,
+            collections: prompt.filters.collections
+                ? prompt.filters.collections.filter((col) => isRefAllowed(col, allowedIds))
+                : null,
+            tags: prompt.filters.tags
+                ? prompt.filters.tags.filter((tag) => isLibraryIdAllowed(tag.libraryId, allowedIds))
+                : null,
+        };
+    }
+    if (prompt.application_state) {
+        const state = prompt.application_state;
+        const nextState = { ...state };
+        if (state.current_library && !isRefAllowed(state.current_library, allowedIds)) {
+            delete nextState.current_library;
+        }
+        if (state.current_collection && !isRefAllowed(state.current_collection, allowedIds)) {
+            delete nextState.current_collection;
+        }
+        if (state.reader_state && !isRefAllowed(state.reader_state, allowedIds)) {
+            delete nextState.reader_state;
+        }
+        if (state.note_state && !isRefAllowed(state.note_state, allowedIds)) {
+            delete nextState.note_state;
+        }
+        if (state.table_state && !isRefAllowed(state.table_state, allowedIds)) {
+            delete nextState.table_state;
+        }
+        if (Array.isArray(state.current_collections)) {
+            nextState.current_collections = state.current_collections.filter((col) => isRefAllowed(col, allowedIds));
+        }
+        if (Array.isArray(state.current_libraries)) {
+            nextState.current_libraries = state.current_libraries.filter((lib) => isRefAllowed(lib, allowedIds));
+        }
+        if (Array.isArray(state.current_searches)) {
+            nextState.current_searches = state.current_searches.filter((s) => isRefAllowed(s, allowedIds));
+        }
+        if (Array.isArray(state.current_special_collections)) {
+            nextState.current_special_collections = state.current_special_collections.filter((s) => isRefAllowed(s, allowedIds));
+        }
+        if (Array.isArray(state.library_selection)) {
+            nextState.library_selection = state.library_selection.filter((item) => isRefAllowed(item, allowedIds));
+        }
+        if (Array.isArray(state.libraries)) {
+            nextState.libraries = state.libraries.filter((lib) => isRefAllowed(lib, allowedIds));
+        }
+        next.application_state = nextState;
+    }
+    return next;
+}
+
+function parseCallArgsObject(part: ToolCallPart): Record<string, unknown> | undefined {
+    if (part.args && typeof part.args === 'object' && !Array.isArray(part.args)) {
+        return part.args as Record<string, unknown>;
+    }
+    if (typeof part.args === 'string') {
+        try {
+            const parsed: unknown = JSON.parse(part.args);
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                return parsed as Record<string, unknown>;
+            }
+        } catch {
+            return undefined;
+        }
+    }
+    return undefined;
+}
+
+function scrubToolCallPartArgs(
+    part: ToolCallPart,
+    parsedArgs: Record<string, unknown> | undefined,
+    scrubScope: {
+        isLibrarySearchable: (id: number) => boolean;
+        resolveLibraryId: typeof resolveLibraryForScrub;
+        resolveLibraryName: typeof resolveLibraryName;
+    }
+): ToolCallPart {
+    if (!parsedArgs) return part;
+    const scrubbedArgs = scrubToolCallArgs(parsedArgs, scrubScope);
+    if (scrubbedArgs === parsedArgs) return part;
+    return {
+        ...part,
+        args: typeof part.args === 'string' ? JSON.stringify(scrubbedArgs) : scrubbedArgs,
+    };
+}
+
+function scrubRunMessagesForLibraries(
+    messages: readonly ModelMessage[] | undefined,
+    allowedIds: ReadonlySet<number>
+): ModelMessage[] {
+    if (!messages) return [];
+    const argsByCallId = new Map<string, Record<string, unknown>>();
+    for (const message of messages) {
+        if (message.kind !== 'response') continue;
+        for (const part of message.parts) {
+            if (part.part_kind === 'tool-call') {
+                const parsed = parseCallArgsObject(part);
+                if (parsed) argsByCallId.set(part.tool_call_id, parsed);
+            }
+        }
+    }
+
+    const isLibrarySearchable = (id: number): boolean => allowedIds.has(id);
+    const scrubScope = {
+        isLibrarySearchable,
+        resolveLibraryId: resolveLibraryForScrub,
+        resolveLibraryName,
+    };
+
+    // First pass: scrub tool returns and collect call IDs that either were wholly excluded
+    // via their return or never returned while targeting an excluded library.
+    const matchedReturnCallIds = new Set<string>();
+    const excludedCallIds = new Set<string>();
+    const scrubbedReturnsByPart = new WeakMap<object, ReturnType<typeof scrubToolReturnPart>>();
+
+    for (const message of messages) {
+        if (message.kind !== 'request') continue;
+        for (const part of message.parts) {
+            if (part.part_kind !== 'tool-return') continue;
+            matchedReturnCallIds.add(part.tool_call_id);
+            const scrubbed = scrubToolReturnPart(part, {
+                ...scrubScope,
+                toolCallArgs: argsByCallId.get(part.tool_call_id),
+                mode: 'ui',
+            });
+            scrubbedReturnsByPart.set(part, scrubbed);
+            if (!scrubbed) {
+                excludedCallIds.add(part.tool_call_id);
+            }
+        }
+    }
+
+    for (const [callId, parsedArgs] of argsByCallId.entries()) {
+        if (!matchedReturnCallIds.has(callId) && isToolCallArgsExcluded(parsedArgs, scrubScope)) {
+            excludedCallIds.add(callId);
+        }
+    }
+
+    const result: ModelMessage[] = [];
+    for (const message of messages) {
+        if (message.kind === 'response') {
+            const parts: ModelResponse['parts'] = [];
+            for (const part of message.parts) {
+                if (part.part_kind !== 'tool-call') {
+                    parts.push(part);
+                    continue;
+                }
+                if (excludedCallIds.has(part.tool_call_id)) continue;
+                parts.push(scrubToolCallPartArgs(part, argsByCallId.get(part.tool_call_id), scrubScope));
+            }
+            if (parts.length > 0) result.push({ ...message, parts });
+            continue;
+        }
+
+        const parts: ModelRequest['parts'] = [];
+        for (const part of message.parts) {
+            if (part.part_kind === 'tool-return') {
+                const scrubbed = scrubbedReturnsByPart.get(part);
+                if (scrubbed) parts.push(scrubbed);
+                continue;
+            }
+            if (part.part_kind === 'retry-prompt' && excludedCallIds.has(part.tool_call_id)) {
+                continue;
+            }
+            parts.push(part);
+        }
+        if (parts.length > 0) result.push({ ...message, parts });
+    }
+    return result;
+}
+
+function scrubThreadRunsHistory(
+    history: ThreadRunsResponse,
+    searchableLibraryIds: readonly number[]
+): ThreadRunsResponse {
+    const allowedIds = new Set(searchableLibraryIds);
+    const runs = (history.runs ?? []).map((run) => {
+        const nextPrompt = run.user_prompt ? scrubPromptForLibraries(run.user_prompt, allowedIds) : run.user_prompt;
+        const nextMessages = scrubRunMessagesForLibraries(run.model_messages, allowedIds);
+        const nextMetadata = run.metadata
+            ? {
+                  ...run.metadata,
+                  ...(Array.isArray(run.metadata.citations)
+                      ? { citations: run.metadata.citations.filter((c) => isCitationAllowed(c, allowedIds)) }
+                      : {}),
+              }
+            : run.metadata;
+        return {
+            ...run,
+            user_prompt: nextPrompt,
+            model_messages: nextMessages,
+            metadata: nextMetadata,
+        };
+    });
+    const agentActions = Array.isArray(history.agent_actions)
+        ? history.agent_actions.filter((action) => isAgentActionAllowed(action, allowedIds))
+        : history.agent_actions;
+    return {
+        ...history,
+        runs,
+        agent_actions: agentActions,
+    };
+}
+
 /**
  * Atom to load a thread
  */
@@ -428,9 +755,9 @@ export const loadThreadAtom = atom(
     async (
         get,
         set,
-        { user_id, threadId, threadName, threadIdentity, skipInstanceMismatchConfirm, window, preserveDraft = false, canCommit }: {
+        { user_id: _userId, threadId, threadName, threadIdentity, skipInstanceMismatchConfirm, window, preserveDraft = false, canCommit }: {
             window?: Window;
-            user_id: string;
+            user_id?: string;
             threadId: string;
             threadName?: string;
             /**
@@ -512,10 +839,9 @@ export const loadThreadAtom = atom(
         // Resolve the thread's instance identity (and name, from the same
         // request) BEFORE any thread-state mutation, so a canceled mismatch
         // confirm or a failed identity fetch aborts without side effects.
-        const statefulChat = getPref('statefulChat');
         let identity = threadIdentity;
         let resolvedName = threadName ?? null;
-        if (identity === undefined && statefulChat) {
+        if (identity === undefined) {
             try {
                 const thread = await Zotero.Beaver.threads.getThread(threadId);
                 if (!isCurrent()) return false;
@@ -523,7 +849,7 @@ export const loadThreadAtom = atom(
                     zoteroUserId: thread.zotero_user_id ?? null,
                     zoteroLocalId: thread.zotero_local_id ?? null,
                 };
-                resolvedName = resolvedName ?? (thread.name || null);
+                resolvedName = resolvedName || (thread.name || null);
             } catch (error) {
                 // Gone from the backend: another device deleted it. Flag it
                 // before bailing so this window (and any other in the instance
@@ -608,28 +934,17 @@ export const loadThreadAtom = atom(
             // Clear all pending approvals/questions when loading a different thread
             chatSet(clearAllPendingApprovalsAtom);
             chatSet(clearAllPendingQuestionsAtom);
-            chatSet(clearAllPendingCreditConfirmationsAtom);
             chatSet(clearAllPendingBatchApprovalsAtom);
             chatSet(clearAllPendingTableCardsAtom);
             chatSet(clearParkedAnswersAtom);
-            // Legacy non-stateful path: fetch the name from the local DB when
-            // not provided (the stateful path already resolved it above).
-            const threadNamePromise = !resolvedName && !statefulChat
-                ? (async () => {
-                    const cached = get(recentThreadsAtom).find(t => t.id === threadId);
-                    if (cached?.name) return cached.name;
-                    try {
-                        const thread = await Zotero.Beaver.db.getThread(user_id, threadId);
-                        return thread?.name || null;
-                    } catch (error) {
-                        logger(`loadThreadAtom: Failed to fetch thread name: ${error}`);
-                        return null;
-                    }
-                })()
-                : null;
 
-            // Load agent runs with actions from the backend, and hydrate each
-            // tool return as the shared loader walks the runs.
+            // Load persisted local runs from SQLite and scrub excluded-library
+            // references before hydration or store commits.
+            const searchableLibraryIds = get(searchableLibraryIdsAtom);
+            const rawHistory = (await Zotero.Beaver?.threads?.getLocalThreadRuns?.(threadId)) ?? EMPTY_LOCAL_THREAD_HISTORY;
+            if (!isCurrent()) return false;
+            const scrubbedHistory = scrubThreadRunsHistory(rawHistory, searchableLibraryIds);
+
             const {
                 tailRunId,
                 activity,
@@ -637,6 +952,7 @@ export const loadThreadAtom = atom(
                 citations: citationMetadata,
                 agentActions: loadedAgentActions,
             } = await loadThreadRuns(threadId, {
+                history: scrubbedHistory,
                 onToolReturn: async (part, toolCallArgs) => {
                     if (!isCurrent()) return;
                     await processToolReturnResults(part, guardedSet);
@@ -812,17 +1128,9 @@ export const loadThreadAtom = atom(
                 chatSet(citationsAtom, []);
             }
 
-            // Resolve thread name if fetched asynchronously
-            if (threadNamePromise) {
-                const fetchedName = await threadNamePromise;
-                if (!isCurrent()) return false;
-                if (fetchedName) {
-                    chatSet(currentThreadNameAtom, fetchedName);
-                }
-            }
-            // Finished-chat navigation (`canCommit`) is only reachable from
-            // "Open in Beaver window", which is hidden in local mode — there
-            // is no server admission state to reconcile against there.
+            // Finished-chat navigation (`canCommit`) runs against local history
+            // in local mode too, where there is no server admission state to
+            // reconcile against.
             if (canCommit && !isLocalMode()) {
                 const latest = await readAdmission(threadId);
                 if (!isCurrent() || latest.activity.state !== 'idle' || latest.tailRunId !== tailRunId) return false;

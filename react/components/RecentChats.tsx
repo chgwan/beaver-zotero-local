@@ -4,6 +4,7 @@ import { useSurfaceWindow } from '../runtime/SurfaceWindowContext';
 import React, { useEffect, useMemo } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { userAtom } from '../atoms/auth';
+import { LOCAL_USER_ID } from '../atoms/localMode';
 import { isThreadListViewAtom, isLibraryTabAtom, selectedZoteroTabIdAtom, hasPopupMessagesAtom, threadListFilterAtom, ThreadItemFilter } from '../atoms/ui';
 import { ThreadData, loadThreadAtom } from '../atoms/threads';
 import { threadEntitiesAtom, threadViewsAtom, threadViewKey, EMPTY_THREAD_VIEW, resolveThreadView, loadThreadPageAtom, loadThreadsByItemAtom } from '../atoms/threadList';
@@ -46,6 +47,7 @@ function formatCompactTime(utcDateString: string): string {
 const RecentChats: React.FC = () => {
     const surfaceWindow = useSurfaceWindow();
     const user = useAtomValue(userAtom);
+    const userId = user?.id ?? LOCAL_USER_ID;
     const isLibraryTab = useAtomValue(isLibraryTabAtom);
     const selectedTabId = useAtomValue(selectedZoteroTabIdAtom);
     const setIsThreadListView = useSetAtom(isThreadListViewAtom);
@@ -69,8 +71,8 @@ const RecentChats: React.FC = () => {
     }, [isLibraryTab, selectedTabId, searchableLibraryIds]);
     const instance = currentZoteroInstanceRef();
     const scope = useMemo(() => instance ?? undefined, [instance?.zoteroUserId, instance?.zoteroLocalId]);
-    const pageKey = threadViewKey({ userId: user?.id ?? '', showAll: false, scope });
-    const itemKey = filter ? threadViewKey({ userId: user?.id ?? '', showAll: false, filter }) : null;
+    const pageKey = threadViewKey({ userId, showAll: false, scope });
+    const itemKey = filter ? threadViewKey({ userId, showAll: false, filter }) : null;
     const itemView = itemKey ? views.get(itemKey) ?? EMPTY_THREAD_VIEW : EMPTY_THREAD_VIEW;
     const itemRows = resolveThreadView(itemView, entities).filter(thread => !isThreadInstanceMismatch(scope ?? null, thread));
     const useItems = !!itemKey && (itemView.status !== 'ready' || itemRows.length > 0);
@@ -87,19 +89,18 @@ const RecentChats: React.FC = () => {
     useChatReconnect(retry, !!fetchError);
     // Query identity and freshness drive loads; the instance deduplicates both surfaces.
     useEffect(() => {
-        if (!user) return;
         if (filter && itemKey) void loadByItem({ key: itemKey, filter });
-    }, [user?.id, itemKey, filter, loadByItem, itemView.loadedAt]);
+    }, [userId, itemKey, filter, loadByItem, itemView.loadedAt]);
     useEffect(() => {
-        if (user && !useItems) void loadPage({ key: pageKey, query: '', scope, includeOtherCount: scope !== undefined });
-    }, [user?.id, pageKey, scope, useItems, loadPage, activeView.loadedAt]);
+        if (!useItems) void loadPage({ key: pageKey, query: '', scope, includeOtherCount: scope !== undefined });
+    }, [userId, pageKey, scope, useItems, loadPage, activeView.loadedAt]);
 
     const handleSelectThread = async (thread: ThreadData) => {
-        if (!user || thread.id === currentThreadId) return;
+        if (thread.id === currentThreadId) return;
         try {
             await loadThread({
                 window: surfaceWindow,
-                user_id: user.id,
+                user_id: userId,
                 threadId: thread.id,
                 threadName: thread.name,
                 threadIdentity: {

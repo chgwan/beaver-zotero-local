@@ -107,6 +107,22 @@ export function resolveLibraryRef(ref: { library_ref?: string | null; library_id
 }
 
 /**
+ * Resolves a human-readable library name (case-insensitive) to its local
+ * Zotero `libraryID`, or `null` when unavailable.
+ */
+export function resolveLibraryName(name: string): number | null {
+    const trimmed = name.trim().toLowerCase();
+    if (!trimmed) return null;
+    try {
+        const libs = Zotero.Libraries.getAll?.() ?? [];
+        const match = libs.find((lib: { name?: string }) => lib.name?.toLowerCase() === trimmed);
+        return typeof match?.libraryID === 'number' ? match.libraryID : null;
+    } catch {
+        return null;
+    }
+}
+
+/**
  * Parses a model-facing object id (`u-KEY`, `g<groupID>-KEY`, or legacy
  * `<libraryID>-KEY`) into a reference with a device-local `library_id`.
  *

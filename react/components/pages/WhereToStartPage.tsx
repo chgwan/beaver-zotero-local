@@ -15,7 +15,8 @@ import {
 } from '../../atoms/whereToStart';
 import { libraryItemCountAtom } from '../../atoms/zoteroContext';
 import { searchableLibraryIdsAtom } from '../../atoms/profile';
-import { OnboardingFooter } from './onboarding';
+import Button from '@beaver/agent-ui/primitives/Button';
+import { ArrowRightIcon, Spinner } from '../icons/icons';
 import { logger } from '@beaver/agent-core/platform/logger';
 
 /**
@@ -288,19 +289,30 @@ const WhereToStartPage: React.FC = () => {
                 </div>
             </div>
 
-            <OnboardingFooter
-                message={footerError ?? undefined}
-                buttonLabel="Start"
-                onButtonClick={() => void handleStart()}
-                isLoading={isSubmitting}
-                disabled={!canStart || isSkipping}
-                showBackButton
-                onBackClick={() => void handleSkip()}
-                backButtonLabel="Skip"
-                backButtonDisabled={isSubmitting || isSkipping}
-                backButtonLoading={isSkipping}
-                hideBackIcon
-            />
+            <div className="p-4 border-top-quinary">
+                <div className="display-flex flex-row items-center gap-4">
+                    <Button
+                        variant="ghost"
+                        className="fit-content whitespace-nowrap"
+                        onClick={() => void handleSkip()}
+                        disabled={isSubmitting || isSkipping}
+                        loading={isSkipping}
+                    >
+                        Skip
+                    </Button>
+                    <div className="font-color-secondary text-sm">{footerError ?? undefined}</div>
+                    <div className="flex-1" />
+                    <Button
+                        variant="solid"
+                        className="fit-content whitespace-nowrap"
+                        rightIcon={isSubmitting ? Spinner : ArrowRightIcon}
+                        onClick={() => void handleStart()}
+                        disabled={!canStart || isSkipping || isSubmitting}
+                    >
+                        Start
+                    </Button>
+                </div>
+            </div>
         </div>
     );
 };

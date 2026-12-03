@@ -4,9 +4,7 @@ import { ExcludedLibrary, SafeProfileWithPlan, ProfileBalance, ProcessingMode, C
 import { ZoteroLibrary } from "@beaver/agent-core/types/zotero";
 import { compareVersions } from "../utils/compareVersions";
 import { isLibraryScopeKnown, readLocalExcludedLibrariesPref } from "../../src/services/libraryScope";
-import { localModeEnabledAtom } from "./localMode";
 import { preferencesRevisionAtom } from "./preferences";
-import { isAnnualPlanId } from "../utils/billingPlans";
 
 export const cloudConsentAtom = atom<'pending' | 'declined' | 'accepted'>('pending');
 
@@ -71,7 +69,7 @@ export const localZoteroLibrariesAtom = atom<ZoteroLibrary[]>([]);
 export const localZoteroLibrariesInitializedAtom = atom<boolean>(false);
 
 export const libraryScopeInitializedAtom = atom<boolean>((get) => {
-    return get(isProfileLoadedAtom) && get(localZoteroLibrariesInitializedAtom);
+    return get(localZoteroLibrariesInitializedAtom) && get(pluginRealmScopeAtom) !== null;
 });
 
 /**
@@ -124,12 +122,7 @@ const pluginRealmScopeAtom = atom<number[] | null>((get) => {
     return isLibraryScopeKnown() ? [...(Zotero.Beaver?.searchableLibraryIds ?? [])] : null;
 });
 const searchableLibraryIdsSourceAtom = atom<number[]>((get) => {
-    if (get(localModeEnabledAtom)) return get(pluginRealmScopeAtom) ?? [];
-    if (!get(isProfileLoadedAtom)) return [];
-    const excluded = new Set(get(excludedLibrariesAtom).map(excludedEntryKey));
-    return get(localZoteroLibrariesAtom)
-        .filter(lib => !excluded.has(libraryExclusionKey(lib)))
-        .map(lib => lib.library_id);
+    return get(pluginRealmScopeAtom) ?? [];
 });
 
 /**
@@ -147,16 +140,10 @@ export const searchableLibraryIdsAtom = selectAtom(
 );
 
 const excludedLibraryIdsSourceAtom = atom<number[]>((get) => {
-    if (get(localModeEnabledAtom)) {
-        const searchable = get(pluginRealmScopeAtom);
-        if (!searchable) return [];
-        return get(localZoteroLibrariesAtom)
-            .filter(lib => !searchable.includes(lib.library_id))
-            .map(lib => lib.library_id);
-    }
-    const excluded = new Set(get(excludedLibrariesAtom).map(excludedEntryKey));
+    const searchable = get(pluginRealmScopeAtom);
+    if (!searchable) return [];
     return get(localZoteroLibrariesAtom)
-        .filter(lib => excluded.has(libraryExclusionKey(lib)))
+        .filter(lib => !searchable.includes(lib.library_id))
         .map(lib => lib.library_id);
 });
 
@@ -189,30 +176,13 @@ export const localExcludedLibraryEntriesAtom = atom<ExcludedLibrary[] | null>((g
  * genuine "all libraries excluded" state.
  */
 export const isLibraryAccessReadyAtom = atom<boolean>((get) => {
-    if (get(localModeEnabledAtom)) {
-        return get(pluginRealmScopeAtom) !== null
-            && get(localZoteroLibrariesAtom).length > 0;
-    }
-    return get(isProfileLoadedAtom)
-        && get(profileWithPlanAtom) !== null
+    return get(pluginRealmScopeAtom) !== null
         && get(localZoteroLibrariesAtom).length > 0;
 });
 
 export const allLibrariesExcludedAtom = atom<boolean>((get) => {
     return get(isLibraryAccessReadyAtom) && get(searchableLibraryIdsAtom).length === 0;
 });
-
-/** Backend-computed OCR entitlement */
-export const hasOcrAccessAtom = selectAtom(
-    profileWithPlanAtom,
-    (profile: SafeProfileWithPlan | null) => profile?.has_ocr_access ?? false,
-);
-
-/** Backend-computed cloud search-index entitlement. */
-export const hasSearchIndexAccessAtom = selectAtom(
-    profileWithPlanAtom,
-    (profile: SafeProfileWithPlan | null) => profile?.has_search_index_access ?? false,
-);
 
 /**
  * Copy-only label for the background-processing welcome popup (plan §3, §8.3).
@@ -349,27 +319,7 @@ export interface PlanEndingNotice {
  * active: shown in the last 7 days of a monthly plan and the last 14 days of
  * an annual one. Null while a payment is failing, which has its own notice.
  */
-export const planEndingNoticeAtom = atom<PlanEndingNotice | null>((get) => {
-    const profile = get(profileWithPlanAtom);
-    if (!profile?.credit_cancel_at_period_end || profile.credit_plan_status !== 'active' || profile.payment_past_due) return null;
-    const plan = profile.credit_plan;
-    const endsAt = profile.credit_period_end;
-    if (!plan || !endsAt) return null;
-    const endsAtMs = Date.parse(endsAt);
-    const timeLeft = endsAtMs - Date.now();
-    const windowDays = isAnnualPlanId(plan) ? 14 : 7;
-    if (!(timeLeft > 0 && timeLeft <= windowDays * DAY_MS)) return null;
-    return {
-        plan,
-        endsAt,
-        // The backend's own count (get_available_subscription_credits), so
-        // the card matches what the account can still spend.
-        unusedPlanCredits: Math.floor(profile.available_subscription_credits ?? 0),
-        // The parsed time, so a different serialization of the same instant
-        // keeps the dismissal.
-        dismissKey: `${profile.user_id}:${endsAtMs}`,
-    };
-});
+export const planEndingNoticeAtom = atom<PlanEndingNotice | null>(null);
 
 export const hasCreditPlanAtom = atom<boolean>((get) => {
     const profile = get(profileWithPlanAtom);

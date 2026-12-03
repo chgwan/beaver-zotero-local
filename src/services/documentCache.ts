@@ -11,7 +11,6 @@ import type {
 import {
     getFileSignature,
     isRemoteFilePath,
-    parseLocalSourceIdentity,
     type FileSignature,
 } from './documentFileIdentity';
 import { logger } from '@beaver/agent-core/platform/logger';
@@ -1498,14 +1497,8 @@ export class DocumentCache {
      * evicted document is just re-extracted on demand. Concurrent calls share
      * a single pass.
      *
-     * Two kinds of payload are skipped: one an extraction or write lock is
-     * held on, and one a queued `fulltext_upsert` job is about to read —
-     * evicting the latter turns that job into a cache miss that re-extracts
-     * the same document. Retention keys come from `background_jobs` rather
-     * than from the ledger plus `hasSearchIndexAccess`, because the queue is
-     * durable (so it is already populated during startup GC, before the
-     * webpack bundle mirrors the entitlement) and is bounded by queue depth
-     * rather than by the size of the extracted library.
+     * Protected OCR payloads and payloads with an active extraction or write
+     * lock are skipped.
      */
     async enforceSizeBudget(): Promise<{ evicted: number; bytesFreed: number }> {
         if (this.budgetPass) return this.budgetPass;
@@ -1531,10 +1524,6 @@ export class DocumentCache {
         if (total <= budget) return { evicted: 0, bytesFreed: 0 };
 
         const target = budget * BUDGET_EVICTION_TARGET_RATIO;
-        // Fail closed: a retention set we could not compute would let this pass
-        // evict payloads a queued index job still needs. `enforceSizeBudget`
-        // turns the throw into a logged no-op, and the next pass retries.
-        const retained = await this.db.getPendingFulltextUpsertKeys();
 
         let evicted = 0;
         let bytesFreed = 0;
@@ -1564,7 +1553,6 @@ export class DocumentCache {
                 examined++;
                 const keep = candidate.extractionSource === "ocr"
                     || this.isLockedInFlight(candidate)
-                    || retained.has(DocumentCache.itemKey(candidate.libraryId, candidate.zoteroKey))
                     || !(await this.deletePayload(candidate));
                 if (keep) {
                     skipped++;
@@ -1819,13 +1807,8 @@ export class DocumentCache {
 
     /**
      * Move an entry to `source` when only the file's path or mtime changed and
-     * the bytes are verified unchanged. A processing ledger row that has
-     * prepared the attachment is authoritative: the bytes must hash to its
-     * `fileHash` and its hashed location must be the cached location; the row
-     * is then moved with the entry, so a later read or a further change is
-     * verified against the new location. Without such a row, the md5 stored
-     * with the OCR payloads is the reference. Returns the updated entry, or
-     * `null` when the bytes cannot be verified.
+     * the bytes match the md5 stored with the OCR payloads. Returns the updated
+     * entry, or `null` when the bytes cannot be verified.
      */
     private async relocateUnchangedSource(
         ref: DocumentRef,
@@ -1836,22 +1819,7 @@ export class DocumentCache {
         if (source.fileSignature.size_bytes !== record.fileSignature.size_bytes
             || source.sourceSizeBytes !== record.sourceSizeBytes) return null;
         const from = { filePath: record.filePath, mtimeMs: record.fileSignature.mtime_ms, sizeBytes: record.fileSignature.size_bytes };
-        const row = await this.db.getAttachmentProcessingState(ref.libraryId, ref.zoteroKey);
-        const hashed = row?.extractStatus === 'done' && row.fileHash && row.extractionSource
-            ? parseLocalSourceIdentity(row.extractionSource)
-            : null;
-        const ledger = hashed && row?.fileHash && row.extractionSource
-            ? { ...hashed, identity: row.extractionSource, fileHash: row.fileHash }
-            : null;
-        let expectedHash: string | null;
-        if (ledger) {
-            if (ledger.location.filePath !== from.filePath
-                || ledger.location.mtimeMs !== from.mtimeMs
-                || ledger.location.sizeBytes !== from.sizeBytes) return null;
-            expectedHash = ledger.fileHash;
-        } else {
-            expectedHash = await this.storedOcrSourceMd5(record);
-        }
+        const expectedHash = await this.storedOcrSourceMd5(record);
         if (!expectedHash) return null;
         const fileHash = await Zotero.Utilities.Internal.md5Async(source.filePath).catch(() => null);
         if (fileHash !== expectedHash) return null;
@@ -1861,19 +1829,7 @@ export class DocumentCache {
             return null;
         }
         const to = { filePath: source.filePath, mtimeMs: source.fileSignature.mtime_ms };
-        const cached = await this.relocateSource(ref, from, to);
-        if (ledger && cached !== 'missing') {
-            // Same identity format as `observeAttachmentSource`, so the
-            // reconciler sees the moved row as current rather than changed.
-            await this.db.relocateAttachmentExtractionSource({
-                libraryId: ref.libraryId,
-                zoteroKey: ref.zoteroKey,
-                expectedSource: ledger.identity,
-                fileHash: ledger.fileHash,
-                source: JSON.stringify([ledger.kind, ledger.schema, to.filePath, to.mtimeMs, from.sizeBytes]),
-                fileMtimeMs: to.mtimeMs,
-            }).catch((error) => logger(`DocumentCache: ledger relocation failed: ${error}`, 1));
-        }
+        await this.relocateSource(ref, from, to);
         return this.db.getDocumentCacheMetadataByKey(ref.libraryId, ref.zoteroKey);
     }
 

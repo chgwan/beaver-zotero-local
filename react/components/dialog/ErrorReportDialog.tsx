@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useAtom } from 'jotai';
 import { 
     isErrorReportDialogVisibleAtom, 
@@ -10,51 +10,95 @@ import Button from '@beaver/agent-ui/primitives/Button';
 import IconButton from '@beaver/agent-ui/primitives/IconButton';
 import { getJotaiState } from '../../utils/getJotaiState';
 import { redactSecrets } from '../../utils/redactSecrets';
-import { accountService } from '@beaver/agent-core/transport/clients/accountService';
 import { getPref } from '../../../src/utils/prefs';
 import { getDocumentFromElement } from '@beaver/agent-ui/utils/windowContext';
 
+const GITHUB_ISSUES_URL = 'https://github.com/chgwan/beaver-zotero-local/issues';
+
 /**
- * Get all plugin preferences for debugging
+ * Get all plugin preferences for local diagnostics.
  */
 const getPluginPreferences = () => {
-    const prefs: Record<string, any> = {};
-    
-    // Get all plugin preferences defined in prefs.d.ts
+    const prefs: Record<string, unknown> = {};
+
     const prefKeys = [
-        'userId', 'userEmail', 'currentPlanId', 'installedVersion', 
+        'installedVersion',
         'keyboardShortcut',
-        'statefulChat', 'addSelectedItemsOnOpen', 'addSelectedItemsOnNewThread',
-        'customInstructions', 'googleGenerativeAiApiKey',
-        'openAiApiKey', 'anthropicApiKey', 'lastUsedModel', 'recentItems',
-        'citationFormat', 'citationStyle', 'citationLocale', 'customPrompts', 'actions'
+        'addSelectedItemsOnOpen',
+        'addSelectedItemsOnNewThread',
+        'customInstructions',
+        'googleGenerativeAiApiKey',
+        'openAiApiKey',
+        'anthropicApiKey',
+        'openAlexApiKey',
+        'semanticScholarApiKey',
+        'customChatModels',
+        'lastUsedModel',
+        'recentItems',
+        'citationFormat',
+        'citationStyle',
+        'citationLocale',
+        'customPrompts',
+        'actions',
+        'localMaxRounds',
+        'localExcludedLibraries',
+        'localScholarlySearch',
+        'localWebSearch',
     ] as const;
-    
-    prefKeys.forEach(key => {
+
+    prefKeys.forEach((key) => {
         try {
             prefs[key] = getPref(key);
         } catch (error) {
             prefs[key] = `Error reading pref: ${error}`;
         }
     });
-    
+
     return prefs;
 };
 
+async function copyDiagnosticsText(text: string, doc: Document | null): Promise<boolean> {
+    try {
+        const zoteroCopy = typeof Zotero !== 'undefined' ? Zotero.Utilities?.Internal?.copyTextToClipboard : undefined;
+        if (typeof zoteroCopy === 'function') {
+            zoteroCopy(text);
+            return true;
+        }
+    } catch (error) {
+        console.error('Zotero clipboard copy failed:', error);
+    }
+
+    try {
+        const clipboard = doc?.defaultView?.navigator?.clipboard ?? globalThis.navigator?.clipboard;
+        if (clipboard && typeof clipboard.writeText === 'function') {
+            await clipboard.writeText(text);
+            return true;
+        }
+    } catch (error) {
+        console.error('Navigator clipboard copy failed:', error);
+    }
+
+    return false;
+}
+
 /**
- * Error reporting dialog component that allows users to report bugs
+ * Local diagnostics dialog for render failures and bug reports.
  */
 const ErrorReportDialog: React.FC = () => {
     const [isVisible, setIsVisible] = useAtom(isErrorReportDialogVisibleAtom);
     const [errorText, setErrorText] = useAtom(errorReportTextAtom);
     const [isSending, setIsSending] = useAtom(isErrorReportSendingAtom);
+    const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'logged'>('idle');
     const textareaRef = useRef<HTMLTextAreaElement>(null);
     const containerRef = useRef<HTMLDivElement>(null);
 
-    // Focus textarea when dialog opens
+    // Focus textarea and clear previous copy status when dialog opens
     useEffect(() => {
-        if (isVisible && textareaRef.current) {
-            textareaRef.current.focus();
+        if (isVisible) {
+            setCopyStatus('idle');
+            if (textareaRef.current) {
+                textareaRef.current.focus();
+            }
         }
     }, [isVisible]);
 
@@ -62,60 +106,64 @@ const ErrorReportDialog: React.FC = () => {
     useEffect(() => {
         const handleKeyDown = (e: KeyboardEvent) => {
             if (e.key === 'Escape' && isVisible && !isSending) {
-                handleClose();
+                setIsVisible(false);
+                setErrorText('');
+                setCopyStatus('idle');
             }
         };
 
         if (isVisible) {
-            // Get the correct document context for this component
             const doc = getDocumentFromElement(containerRef.current);
             if (!doc) return;
             doc.addEventListener('keydown', handleKeyDown);
             return () => doc.removeEventListener('keydown', handleKeyDown);
         }
-    }, [isVisible, isSending]);
+    }, [isVisible, isSending, setErrorText, setIsVisible]);
 
     const handleClose = () => {
         if (!isSending) {
             setIsVisible(false);
             setErrorText('');
+            setCopyStatus('idle');
         }
     };
 
-    const handleSend = async () => {
+    const handleOpenGitHubIssues = () => {
+        try {
+            Zotero.launchURL(GITHUB_ISSUES_URL);
+        } catch (error) {
+            console.error('Failed to open GitHub issues URL:', error);
+        }
+    };
+
+    const handleCopyDiagnostics = async () => {
         if (errorText.trim().length === 0 || isSending) return;
 
         setIsSending(true);
         try {
-            // Collect debugging information. Model atoms and the lastUsedModel
-            // preference carry custom-model API keys.
+            // Collect debugging information; redactSecrets masks API keys in
+            // preferences (including JSON-encoded custom models) and state.
+            const report = redactSecrets(errorText.trim());
             const jotaiState = redactSecrets(getJotaiState());
             const preferences = redactSecrets(getPluginPreferences());
-            // Recent sign-in and session-storage events, which explain
-            // unexpected sign-outs. Recorded by the plugin realm, so read
-            // through the instance account rather than a window-local copy.
-            const localState = {
-                auth_diagnostics: Zotero.Beaver?.account?.getAuthDiagnostics() ?? [],
-            };
-
-            // Send error report to backend
-            await accountService.reportError(
-                errorText.trim(),
-                jotaiState,
-                preferences,
-                localState,
+            const diagnosticsPayload = JSON.stringify(
+                {
+                    report,
+                    jotaiState,
+                    preferences,
+                },
+                null,
+                2,
             );
 
-            // Local logging
-            console.log('Jotai state:', jotaiState);
-            console.log('Preferences:', preferences);
-            
-            // Close dialog after successful send
-            setIsVisible(false);
-            setErrorText('');
+            console.log('Beaver local diagnostics:', diagnosticsPayload);
+
+            const doc = getDocumentFromElement(containerRef.current);
+            const copied = await copyDiagnosticsText(diagnosticsPayload, doc);
+            setCopyStatus(copied ? 'copied' : 'logged');
         } catch (error) {
-            console.error('Failed to send error report:', error);
-            // TODO: Could show an error message to the user here
+            console.error('Failed to prepare local diagnostics:', error);
+            setCopyStatus('logged');
         } finally {
             setIsSending(false);
         }
@@ -123,7 +171,8 @@ const ErrorReportDialog: React.FC = () => {
 
     const handleTextareaChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
         setErrorText(e.target.value);
-        
+        setCopyStatus('idle');
+
         // Auto-resize textarea
         e.target.style.height = 'auto';
         e.target.style.height = `${e.target.scrollHeight}px`;
@@ -142,7 +191,7 @@ const ErrorReportDialog: React.FC = () => {
         >
             {/* Header */}
             <div className="display-flex flex-row items-center justify-between p-4 pb-3">
-                <div className="text-lg font-semibold">Report Error</div>
+                <div className="text-lg font-semibold">Local Diagnostics</div>
                 <IconButton
                     icon={CancelIcon}
                     onClick={handleClose}
@@ -154,7 +203,6 @@ const ErrorReportDialog: React.FC = () => {
 
             {/* Content */}
             <div className="px-4 pb-4 display-flex flex-col gap-4">
-                
                 {/* Textarea - styled similar to InputArea */}
                 <div className="user-message-display">
                     <textarea
@@ -171,25 +219,40 @@ const ErrorReportDialog: React.FC = () => {
 
                 {/* Info note */}
                 <div className="text-sm opacity-60">
-                    The current state of your application will be shared with the developers.
+                    Diagnostics stay on your computer. Copy the redacted report below and attach it to a GitHub issue if needed.
                 </div>
 
+                {copyStatus !== 'idle' && (
+                    <div className="text-sm font-color-secondary" role="status">
+                        {copyStatus === 'copied'
+                            ? 'Redacted diagnostics copied to clipboard.'
+                            : 'Clipboard unavailable; redacted diagnostics written to the Error Console.'}
+                    </div>
+                )}
+
                 {/* Buttons */}
-                <div className="display-flex flex-row gap-4 justify-end">
+                <div className="display-flex flex-row gap-3 justify-end flex-wrap">
+                    <Button
+                        variant="outline"
+                        onClick={handleOpenGitHubIssues}
+                        disabled={isSending}
+                    >
+                        Open GitHub Issues
+                    </Button>
                     <Button
                         variant="outline"
                         onClick={handleClose}
                         disabled={isSending}
                     >
-                        Cancel
+                        Close
                     </Button>
                     <Button
                         variant="solid"
-                        onClick={handleSend}
+                        onClick={handleCopyDiagnostics}
                         disabled={errorText.trim().length === 0 || isSending}
                         loading={isSending}
                     >
-                        {isSending ? 'Sending...' : 'Send'}
+                        {isSending ? 'Copying...' : copyStatus === 'copied' ? 'Copied' : 'Copy Diagnostics'}
                     </Button>
                 </div>
             </div>
@@ -197,4 +260,4 @@ const ErrorReportDialog: React.FC = () => {
     );
 };
 
-export default ErrorReportDialog; 
+export default ErrorReportDialog;

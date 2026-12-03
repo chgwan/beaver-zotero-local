@@ -1,9 +1,8 @@
 /**
  * Build-time backend settings.
  *
- * The build substitutes the Beaver server settings from `.env.<mode>`. A build
- * made without them has no Beaver backend to reach, so it can only run in
- * local mode.
+ * Local-only builds do not connect to Beaver servers and always return empty
+ * backend configuration strings.
  */
 
 export interface BackendConfiguration {
@@ -12,12 +11,12 @@ export interface BackendConfiguration {
     supabaseAnonKey: string;
 }
 
-/** The Beaver server settings this build was made with (empty when absent). */
+/** Empty backend configuration in local-only builds (no Beaver servers). */
 export function buildBackendConfiguration(): BackendConfiguration {
     return {
-        apiBaseUrl: process.env.API_BASE_URL ?? "",
-        supabaseUrl: process.env.SUPABASE_URL ?? "",
-        supabaseAnonKey: process.env.SUPABASE_ANON_KEY ?? "",
+        apiBaseUrl: "",
+        supabaseUrl: "",
+        supabaseAnonKey: "",
     };
 }
 

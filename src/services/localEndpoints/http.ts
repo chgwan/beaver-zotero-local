@@ -11,23 +11,13 @@ import {
     handleTestViewImagesHttpRequest,
 } from './handlers/testExclusionHandlers';
 import {
-    handleTestProcessingLedgerHttpRequest,
-    handleTestProcessingReconcileNowHttpRequest,
-    handleTestIndexReconcileHttpRequest,
-    handleTestProcessingResetHttpRequest,
-    handleTestProcessingStatusHttpRequest,
-} from './handlers/testProcessingHandlers';
-import {
-    handleTestPdfAnalyzeLayoutHttpRequest,
     handleTestPdfAnalyzeOcrHttpRequest,
     handleTestPdfExtractHttpRequest,
     handleTestPdfExtractParagraphHttpRequest,
     handleTestPdfExtractRawDetailedHttpRequest,
-    handleTestPdfExtractTraceHttpRequest,
     handleTestPdfHasTextLayerHttpRequest,
     handleTestPdfPageCountHttpRequest,
     handleTestPdfPageLabelsHttpRequest,
-    handleTestPdfRenderOverlayHttpRequest,
     handleTestPdfRenderPagesHttpRequest,
     handleTestPdfRenderPagesWithMetaHttpRequest,
     handleTestPdfSearchScoredHttpRequest,
@@ -98,14 +88,6 @@ import { getZoteroUserIdentifier } from '../../utils/zoteroUtils';
 import {
     handleTestAnnotationCreateHttpRequest,
 } from './handlers/testAnnotationHandlers';
-
-import {
-    handleTestBackgroundClearHttpRequest,
-    handleTestBackgroundEnqueueHttpRequest,
-    handleTestBackgroundPeekHttpRequest,
-    handleTestBackgroundProcessOnceHttpRequest,
-    handleTestBackgroundStatsHttpRequest,
-} from './handlers/testBackgroundHandlers';
 
 import {
     handleTestBestEpubAttachmentHttpRequest,
@@ -1020,22 +1002,6 @@ export function registerEndpoints(): (() => void) | undefined {
 
         endpoints['/beaver/test/pdf-sentence-bboxes'] = createEndpoint(handleTestPdfSentenceBBoxesHttpRequest);
 
-        // Bbox overlay endpoint — paints columns/lines/items/paragraphs/sentences/
-        // margins on a rendered page PNG for headless agent debugging.
-        endpoints['/beaver/test/pdf-render-overlay'] = createEndpoint(handleTestPdfRenderOverlayHttpRequest);
-
-        // Per-page extract trace — emits every stage of the extraction
-        // pipeline as JSON with cross-stage IDs, so an agent can trace
-        // one piece of text from raw line through items to sentences.
-        endpoints['/beaver/test/pdf-extract-trace'] = createEndpoint(handleTestPdfExtractTraceHttpRequest);
-
-        // Full analysis context (style profile + margin analysis + margin
-        // removal) computed by the same prefix `extract({ mode:
-        // "structured" })` runs before per-page processing. Backs the
-        // `level: "margins"` overlay and is also exposed standalone for
-        // debugging.
-        endpoints['/beaver/test/pdf-analyze-layout'] = createEndpoint(handleTestPdfAnalyzeLayoutHttpRequest);
-
         // EPUB extraction over a raw file path / attachment (corpus triage)
         endpoints['/beaver/test/epub-extract'] =
             createEndpoint(handleTestEpubExtractHttpRequest);
@@ -1064,33 +1030,6 @@ export function registerEndpoints(): (() => void) | undefined {
         // Citation host: itemData.resolveItemDisplay (icon item type +
         // readable-attachment availability for cited-source rows).
         endpoints['/beaver/test/resolve-item-display'] = createEndpoint(request => Zotero.Beaver.runtime.dispatchWindowCommand('/beaver/test/resolve-item-display', request));
-
-        // Background queue (dev-only)
-        endpoints['/beaver/test/background-enqueue'] =
-            createEndpoint(handleTestBackgroundEnqueueHttpRequest);
-
-        endpoints['/beaver/test/background-stats'] =
-            createEndpoint(handleTestBackgroundStatsHttpRequest);
-
-        endpoints['/beaver/test/background-peek'] =
-            createEndpoint(handleTestBackgroundPeekHttpRequest);
-
-        endpoints['/beaver/test/background-process-once'] =
-            createEndpoint(handleTestBackgroundProcessOnceHttpRequest);
-
-        endpoints['/beaver/test/background-clear'] =
-            createEndpoint(handleTestBackgroundClearHttpRequest);
-
-        // Whole-library processing (dev-only): drives ReconcilerService and
-        // exposes the ledger the prefs section aggregates.
-        endpoints['/beaver/test/processing-reconcile-now'] = createEndpoint(handleTestProcessingReconcileNowHttpRequest);
-        endpoints['/beaver/test/index-reconcile'] = createEndpoint(handleTestIndexReconcileHttpRequest);
-
-        endpoints['/beaver/test/processing-status'] = createEndpoint(handleTestProcessingStatusHttpRequest);
-
-        endpoints['/beaver/test/processing-ledger'] = createEndpoint(handleTestProcessingLedgerHttpRequest);
-
-        endpoints['/beaver/test/processing-reset'] = createEndpoint(handleTestProcessingResetHttpRequest);
 
         // Pref control (dev-only)
         endpoints['/beaver/test/set-pref'] =

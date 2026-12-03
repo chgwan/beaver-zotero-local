@@ -77,9 +77,6 @@ export {
     BatchTallyRow,
 } from './BatchOutcomeBlocks';
 
-export { default as CreditConfirmationCard, createCreditDecisionHandlers } from './CreditConfirmationCard';
-export type { CreditConfirmationCardProps, CreditDecisionHandlers } from './CreditConfirmationCard';
-
 export { selectComposerTakeover } from './composerTakeover';
 export type { ComposerTakeover, ComposerTakeoverInput } from './composerTakeover';
 

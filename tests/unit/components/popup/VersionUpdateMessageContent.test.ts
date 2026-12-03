@@ -17,11 +17,6 @@ const mocks = vi.hoisted(() => ({
     dismiss: vi.fn(),
     runAction: vi.fn(),
     setPref: vi.fn(),
-    openPreferences: vi.fn(),
-    startFeatureTask: vi.fn(async () => {}),
-    featureTasks: null as { key: string; credits: number; completed_at: string | null }[] | null,
-    /** Tasks the task list shows as unavailable (a small library). */
-    unavailableTasks: [] as string[],
     surfaceWindow: { name: 'surface' },
 }));
 vi.mock('../../../../react/atoms/chatAccess', async () => {
@@ -40,17 +35,6 @@ vi.mock('../../../../react/atoms/actions', async () => {
     const { atom } = await import('jotai');
     return { actionsAtom: atom(() => [{ id: 'builtin-research-table', text: 'Create a table' }]) };
 });
-vi.mock('../../../../react/atoms/featureCredits', async () => {
-    const { atom } = await import('jotai');
-    return {
-        featureCreditEntriesAtom: atom(() => mocks.featureTasks?.map((task) => ({ task, definition: { key: task.key } })) ?? null),
-        featureTaskUnavailableAtom: atom(() => (definition: { key: string }) =>
-            mocks.unavailableTasks.includes(definition.key)),
-    };
-});
-vi.mock('../../../../react/hooks/useStartFeatureTaskInNewChat', () => ({
-    useStartFeatureTaskInNewChat: () => mocks.startFeatureTask,
-}));
 vi.mock('../../../../react/atoms/ui', async () => {
     const { atom } = await import('jotai');
     return { requestPlusToolsAtom: atom(false) };
@@ -59,7 +43,6 @@ vi.mock('../../../../react/hooks/useActionRunner', () => ({
     useActionRunner: () => ({ runAction: mocks.runAction, isBusy: false }),
 }));
 vi.mock('../../../../react/runtime/SurfaceWindowContext', () => ({ useSurfaceWindow: () => mocks.surfaceWindow }));
-vi.mock('../../../../react/ui/openPreferencesWindow', () => ({ openPreferencesWindow: mocks.openPreferences }));
 vi.mock('../../../../src/utils/prefs', () => ({ getPref: vi.fn(), setPref: mocks.setPref }));
 vi.mock('../../../../react/atoms/quickPrompt', async () => {
     const { atom } = await import('jotai');
@@ -102,8 +85,6 @@ beforeEach(() => {
     mocks.usesBeaverModel = true;
     mocks.plusToolsPref = false;
     mocks.credits = 10;
-    mocks.featureTasks = null;
-    mocks.unavailableTasks = [];
     (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
     (globalThis as any).Zotero = { launchURL: vi.fn() };
 });
@@ -118,7 +99,7 @@ afterEach(() => {
 describe('VersionUpdateMessageContent', () => {
     it.each([
         [null, 'Try now', true],
-        ['signed-out', 'Sign in to try', false],
+        ['loading', 'Open Beaver', false],
         ['onboarding', 'Open Beaver', false],
         ['connecting', 'Open Beaver', false],
     ])('routes the quick prompt action when the gate is %s', (gate, label, opensPrompt) => {
@@ -162,52 +143,10 @@ describe('VersionUpdateMessageContent', () => {
         expect(mocks.runAction).toHaveBeenCalledOnce();
     });
 
-    it('sends a user without credits to Billing without staging anything', () => {
-        mocks.credits = 0;
+    it('opens Beaver without staging when chat access is not ready', () => {
+        mocks.gate = 'loading';
         render({ primaryAction: tableAction }, true);
-        expect(container.textContent).toContain('you have none left');
-        clickButton('Get credits');
-        expect(mocks.openPreferences).toHaveBeenCalledWith('billing');
-        expect(mocks.runAction).not.toHaveBeenCalled();
-        expect(eventManager.dispatch).not.toHaveBeenCalled();
-    });
-
-    const taughtAction = { ...tableAction, featureTask: 'research_table' };
-
-    it('starts the feature-credit task on a new chat while the account can earn it, even without credits', () => {
-        mocks.credits = 0;
-        mocks.featureTasks = [{ key: 'research_table', credits: 5, completed_at: null }];
-        render({ primaryAction: taughtAction }, true);
-        expect(container.textContent).not.toContain('you have none left');
-        expect(container.textContent).toContain('Trying it earns 5 free credits.');
-        clickButton('Try it for free');
-        expect(mocks.dismiss).toHaveBeenCalledOnce();
-        expect(mocks.startFeatureTask).toHaveBeenCalledWith('research_table');
-        expect(mocks.runAction).not.toHaveBeenCalled();
-        expect(mocks.openPreferences).not.toHaveBeenCalled();
-    });
-
-    it('keeps the usual button while the task list shows the task as unavailable', () => {
-        mocks.featureTasks = [{ key: 'research_table', credits: 5, completed_at: null }];
-        mocks.unavailableTasks = ['research_table'];
-        render({ primaryAction: taughtAction }, true);
-        clickButton('Try it');
-        expect(mocks.runAction).toHaveBeenCalledOnce();
-        expect(mocks.startFeatureTask).not.toHaveBeenCalled();
-    });
-
-    it('keeps the usual button once the task is earned', () => {
-        mocks.featureTasks = [{ key: 'research_table', credits: 5, completed_at: '2026-11-01T00:00:00Z' }];
-        render({ primaryAction: taughtAction }, true);
-        clickButton('Try it');
-        expect(mocks.runAction).toHaveBeenCalledOnce();
-        expect(mocks.startFeatureTask).not.toHaveBeenCalled();
-    });
-
-    it('asks a signed-out user to sign in, opening Beaver without staging', () => {
-        mocks.gate = 'signed-out';
-        render({ primaryAction: tableAction }, true);
-        clickButton('Sign in to try');
+        clickButton('Open Beaver');
         expect(eventManager.dispatch).toHaveBeenCalledWith('toggleChat', { forceOpen: true });
         expect(mocks.runAction).not.toHaveBeenCalled();
     });

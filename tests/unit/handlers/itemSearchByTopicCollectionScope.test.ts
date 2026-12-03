@@ -1,25 +1,14 @@
 /**
  * Tests for the collection scoping of handleItemSearchByTopicRequest: the
- * collections filter is resolved to an item allowlist that is handed to the
- * semantic search, rather than applied to the ranked results — and a filter
- * that resolves to no usable collection is reported as an error rather than as
- * an empty result. Resolving the filter itself is covered by the
- * `resolveCollectionsFilter` tests in collectionScope.test.ts.
+ * collections filter is resolved to an item allowlist and validated before
+ * reporting local-mode unavailability — and a filter that resolves to no
+ * usable collection is reported as an error rather than as an empty result.
+ * Resolving the filter itself is covered by collectionScope.test.ts.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { searchMock } = vi.hoisted(() => ({ searchMock: vi.fn() }));
-
 vi.mock('@beaver/agent-core/platform/logger', () => ({
     logger: vi.fn(),
-}));
-
-vi.mock('../../../src/services/semanticSearchService', () => ({
-    semanticSearchService: vi.fn(() => ({ search: searchMock })),
-}));
-
-vi.mock('../../../src/services/database', () => ({
-    BeaverDB: class {},
 }));
 
 vi.mock('../../../src/services/agentDataProvider/utils', () => ({
@@ -27,22 +16,10 @@ vi.mock('../../../src/services/agentDataProvider/utils', () => ({
     collectionsFilterError: vi.fn(),
     getCollectionScopeItemIds: vi.fn(),
     getSearchableLibraryIds: vi.fn(() => [1]),
-    prepareAttachmentInfoBatchData: vi.fn(),
-    processAttachmentInfoBatch: vi.fn(),
     resolveLibrariesFilter: vi.fn(() => ({ libraryIds: [1], unresolved: [], excluded: [] })),
     librariesFilterError: vi.fn(() => null),
-}));
-
-vi.mock('../../../src/utils/zoteroUtils', () => ({
-    deduplicateItems: vi.fn((items: any[]) => items),
-}));
-
-vi.mock('../../../src/utils/agentItemSupport', () => ({
-    agentItemFilter: vi.fn(() => true),
-}));
-
-vi.mock('../../../src/utils/zoteroSerializers', () => ({
-    serializeItem: vi.fn(),
+    resolveTagsFilter: vi.fn(async () => ({ tags: [], unresolved: [] })),
+    tagsFilterError: vi.fn(() => null),
 }));
 
 import type { WSItemSearchByTopicRequest } from '@beaver/agent-core/protocol/agentProtocol';
@@ -63,15 +40,11 @@ function makeRequest(overrides: Partial<WSItemSearchByTopicRequest> = {}): WSIte
     } as WSItemSearchByTopicRequest;
 }
 
-/** Options the handler passed to semanticSearchService.search(). */
-const searchOptions = () => searchMock.mock.calls[0]?.[1];
-
 const collection = { id: 7, key: 'COLL7', libraryID: 1 };
 
 describe('handleItemSearchByTopicRequest collection scoping', () => {
     beforeEach(() => {
         vi.clearAllMocks();
-        searchMock.mockResolvedValue([]);
         vi.mocked(collectionsFilterError).mockReturnValue(null);
         vi.mocked(resolveCollectionsFilter).mockReturnValue({
             collections: [],
@@ -85,7 +58,7 @@ describe('handleItemSearchByTopicRequest collection scoping', () => {
         };
     });
 
-    it('returns an error and skips the search when the collections filter resolves to nothing', async () => {
+    it('returns an error and skips collection item loading when the collections filter resolves to nothing', async () => {
         vi.mocked(resolveCollectionsFilter).mockReturnValue({
             collections: [],
             unresolved: ['Nonexistent'],
@@ -104,8 +77,6 @@ describe('handleItemSearchByTopicRequest collection scoping', () => {
         expect(response.error).toContain('Collection not found: "Nonexistent"');
         expect(response.error_code).toBe('collection_not_found');
         expect(response.timing).toBeDefined();
-        expect(searchMock).not.toHaveBeenCalled();
-        // The allowlist is never built for a filter that resolved to nothing.
         expect(getCollectionScopeItemIds).not.toHaveBeenCalled();
     });
 
@@ -125,9 +96,7 @@ describe('handleItemSearchByTopicRequest collection scoping', () => {
         );
 
         expect(response.error_code).toBe('library_not_searchable');
-        // The excluded collection's own name never reaches the model.
         expect(response.error).not.toContain('Private');
-        expect(searchMock).not.toHaveBeenCalled();
     });
 
     it('returns no items and no error when the collection scope holds no items', async () => {
@@ -143,14 +112,12 @@ describe('handleItemSearchByTopicRequest collection scoping', () => {
         );
 
         expect(response.items).toEqual([]);
-        // The collection exists and is simply empty: an honest empty result.
         expect(response.error ?? null).toBeNull();
         expect(response.timing).toBeDefined();
         expect(getCollectionScopeItemIds).toHaveBeenCalledWith([collection]);
-        expect(searchMock).not.toHaveBeenCalled();
     });
 
-    it('passes the collection scope item IDs to the search as an allowlist', async () => {
+    it('resolves the collection scope item IDs before reporting local-mode unavailability', async () => {
         vi.mocked(resolveCollectionsFilter).mockReturnValue({
             collections: [collection],
             unresolved: [],
@@ -158,19 +125,21 @@ describe('handleItemSearchByTopicRequest collection scoping', () => {
         });
         vi.mocked(getCollectionScopeItemIds).mockResolvedValue([11, 22, 33]);
 
-        await handleItemSearchByTopicRequest(makeRequest({ collections_filter: ['Reading'] }));
+        const response = await handleItemSearchByTopicRequest(makeRequest({ collections_filter: ['Reading'] }));
 
         expect(resolveCollectionsFilter).toHaveBeenCalledWith(['Reading'], [1]);
-        expect(searchMock).toHaveBeenCalledTimes(1);
-        expect(searchOptions()).toMatchObject({ itemIds: [11, 22, 33], libraryIds: [1] });
+        expect(getCollectionScopeItemIds).toHaveBeenCalledWith([collection]);
+        expect(response.items).toEqual([]);
+        expect(response.error_code).toBe('internal_error');
+        expect(response.error).toContain('unavailable in local mode');
     });
 
-    it('does not pass an allowlist when no collections filter is requested', async () => {
-        await handleItemSearchByTopicRequest(makeRequest());
+    it('does not resolve collections when no collections filter is requested', async () => {
+        const response = await handleItemSearchByTopicRequest(makeRequest());
 
-        expect(searchMock).toHaveBeenCalledTimes(1);
-        expect(searchOptions().itemIds).toBeUndefined();
         expect(resolveCollectionsFilter).not.toHaveBeenCalled();
         expect(getCollectionScopeItemIds).not.toHaveBeenCalled();
+        expect(response.items).toEqual([]);
+        expect(response.error_code).toBe('internal_error');
     });
 });

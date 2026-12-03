@@ -498,6 +498,33 @@ export interface ProposedAction {
     updated_at: string;
 }
 
+export interface AckActionLink {
+    action_id: string;
+    result_data: ActionResultDataType;
+}
+
+export interface AckActionError {
+    action_id: string;
+    code: 'not_found' | 'no_fields';
+    detail: string;
+}
+
+export interface AckSkippedAction {
+    action_id: string;
+    status: ActionStatus | null;
+    result_data: Record<string, any> | null;
+    error_message?: string | null;
+    error_details?: Record<string, any> | null;
+}
+
+export interface AckActionsResponse {
+    success: boolean;
+    run_id: string;
+    updated: number;
+    errors: AckActionError[];
+    skipped?: AckSkippedAction[];
+}
+
 // Re-export annotation types for convenience
 export type {
     AnnotationProposedAction,
