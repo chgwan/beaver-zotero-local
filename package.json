@@ -89,7 +89,7 @@
         "@types/react": "^18.3.20",
         "@types/react-dom": "^18.3.6",
         "babel-loader": "^9.2.1",
-        "commander": "^12.1.0",
+        "commander": "^15.1.0",
         "concurrently": "^9.1.2",
         "eslint": "^9.19.0",
         "jsdom": "^27.0.1",
