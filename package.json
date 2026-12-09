@@ -48,8 +48,8 @@
         "typecheck:local": "tsc -p packages/agent-local --noEmit && node packages/agent-local/verify-program.mjs"
     },
     "dependencies": {
-        "@lexical/react": "^0.43.0",
-        "@lexical/utils": "^0.43.0",
+        "@lexical/react": "^0.53.0",
+        "@lexical/utils": "^0.53.0",
         "date-fns": "^4.4.0",
         "diff": "^8.0.4",
         "docx": "^9.15.4",
